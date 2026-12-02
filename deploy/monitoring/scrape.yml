@@ -34,5 +34,9 @@ scrape_configs:
       - targets: ["api-2:4000"]
         labels: { process: api-2 }
 
+  # Mail relay: emails sent today per provider against the daily limits.
+  - job_name: mailrelay
+    static_configs: [{ targets: ["mailrelay:9101"] }]
+
   - job_name: victoriametrics
     static_configs: [{ targets: ["127.0.0.1:8428"] }]

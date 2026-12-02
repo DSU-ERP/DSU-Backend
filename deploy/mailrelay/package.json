@@ -1,0 +1,12 @@
+{
+  "name": "dsu-mailrelay",
+  "private": true,
+  "type": "module",
+  "description": "Internal SMTP relay: Gmail first, Brevo when Gmail's daily quota is used up.",
+  "engines": { "node": ">=24 <25" },
+  "dependencies": {
+    "ioredis": "6.0.0",
+    "nodemailer": "10.6.0",
+    "smtp-server": "3.21.6"
+  }
+}

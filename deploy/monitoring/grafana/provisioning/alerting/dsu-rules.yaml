@@ -440,6 +440,54 @@
      ]
     },
     {
+     "uid": "mail-limit",
+     "title": "Email daily limit nearly used up",
+     "condition": "C",
+     "for": "1m",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "warning"
+     },
+     "annotations": {
+      "summary": "Over 90% of today's Gmail + Brevo email allowance is used. Further emails will fail until tomorrow."
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "vm",
+       "model": {
+        "refId": "A",
+        "expr": "100 * sum(dsu_mail_sent_today) / clamp_min(sum(dsu_mail_daily_limit), 1)",
+        "instant": true
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "A",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            90
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
      "uid": "scrape-down",
      "title": "A monitored service stopped responding",
      "condition": "C",
@@ -526,7 +574,7 @@
           "evaluator": {
            "type": "lt",
            "params": [
-            7
+            8
            ]
           }
          }

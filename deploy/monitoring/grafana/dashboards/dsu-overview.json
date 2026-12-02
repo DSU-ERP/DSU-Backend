@@ -1728,7 +1728,7 @@
   {
    "id": 33,
    "type": "row",
-   "title": "Database",
+   "title": "Email (Gmail first, then Brevo)",
    "collapsed": false,
    "gridPos": {
     "w": 24,
@@ -1740,6 +1740,319 @@
   },
   {
    "id": 34,
+   "type": "stat",
+   "title": "Emails sent today",
+   "description": "All providers, IST calendar day. Combined limit = sum of the daily limits.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "gridPos": {
+    "w": 4,
+    "h": 4,
+    "x": 0,
+    "y": 77
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "background",
+    "graphMode": "area",
+    "justifyMode": "center",
+    "textMode": "value"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "vm"
+     },
+     "expr": "sum(dsu_mail_sent_today)"
+    }
+   ]
+  },
+  {
+   "id": 35,
+   "type": "stat",
+   "title": "Daily email limit used",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "gridPos": {
+    "w": 4,
+    "h": 4,
+    "x": 4,
+    "y": 77
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 75
+       },
+       {
+        "color": "red",
+        "value": 90
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "background",
+    "graphMode": "area",
+    "justifyMode": "center",
+    "textMode": "value"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "vm"
+     },
+     "expr": "100 * sum(dsu_mail_sent_today) / clamp_min(sum(dsu_mail_daily_limit), 1)"
+    }
+   ]
+  },
+  {
+   "id": 36,
+   "type": "stat",
+   "title": "Gmail exhausted today",
+   "description": "1 = Gmail reported its quota is used up; mail is going through Brevo.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "gridPos": {
+    "w": 4,
+    "h": 4,
+    "x": 8,
+    "y": 77
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 1
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "background",
+    "graphMode": "area",
+    "justifyMode": "center",
+    "textMode": "value"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "vm"
+     },
+     "expr": "max(dsu_mail_exhausted{provider=\"gmail\"}) or vector(0)"
+    }
+   ]
+  },
+  {
+   "id": 37,
+   "type": "stat",
+   "title": "Failed delivery attempts today",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "gridPos": {
+    "w": 4,
+    "h": 4,
+    "x": 12,
+    "y": 77
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 1
+       },
+       {
+        "color": "red",
+        "value": 10
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "background",
+    "graphMode": "area",
+    "justifyMode": "center",
+    "textMode": "value"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "vm"
+     },
+     "expr": "sum(dsu_mail_failed_today)"
+    }
+   ]
+  },
+  {
+   "id": 38,
+   "type": "timeseries",
+   "title": "Emails today by provider (vs. limit)",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "gridPos": {
+    "w": 24,
+    "h": 8,
+    "x": 0,
+    "y": 81
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "vm"
+     },
+     "expr": "dsu_mail_sent_today",
+     "legendFormat": "{{provider}} sent"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "vm"
+     },
+     "expr": "dsu_mail_daily_limit",
+     "legendFormat": "{{provider}} limit"
+    }
+   ]
+  },
+  {
+   "id": 39,
+   "type": "row",
+   "title": "Database",
+   "collapsed": false,
+   "gridPos": {
+    "w": 24,
+    "h": 1,
+    "x": 0,
+    "y": 89
+   },
+   "panels": []
+  },
+  {
+   "id": 40,
    "type": "timeseries",
    "title": "Transactions per second",
    "description": "",
@@ -1751,7 +2064,7 @@
     "w": 12,
     "h": 8,
     "x": 0,
-    "y": 77
+    "y": 90
    },
    "fieldConfig": {
     "defaults": {
@@ -1800,7 +2113,7 @@
    ]
   },
   {
-   "id": 35,
+   "id": 41,
    "type": "timeseries",
    "title": "Cache hit ratio",
    "description": "Below ~99% means the data no longer fits in RAM.",
@@ -1812,7 +2125,7 @@
     "w": 12,
     "h": 8,
     "x": 12,
-    "y": 77
+    "y": 90
    },
    "fieldConfig": {
     "defaults": {
@@ -1853,7 +2166,7 @@
    ]
   },
   {
-   "id": 36,
+   "id": 42,
    "type": "timeseries",
    "title": "Connections by state",
    "description": "",
@@ -1865,7 +2178,7 @@
     "w": 12,
     "h": 8,
     "x": 0,
-    "y": 85
+    "y": 98
    },
    "fieldConfig": {
     "defaults": {
@@ -1905,7 +2218,7 @@
    ]
   },
   {
-   "id": 37,
+   "id": 43,
    "type": "timeseries",
    "title": "PgBouncer",
    "description": "",
@@ -1917,7 +2230,7 @@
     "w": 12,
     "h": 8,
     "x": 12,
-    "y": 85
+    "y": 98
    },
    "fieldConfig": {
     "defaults": {
@@ -1975,7 +2288,7 @@
    ]
   },
   {
-   "id": 38,
+   "id": 44,
    "type": "timeseries",
    "title": "Slowest queries (mean ms, top 8)",
    "description": "Find the SQL with: select query from extensions.pg_stat_statements where queryid = <id>",
@@ -1987,7 +2300,7 @@
     "w": 12,
     "h": 8,
     "x": 0,
-    "y": 93
+    "y": 106
    },
    "fieldConfig": {
     "defaults": {
@@ -2027,7 +2340,7 @@
    ]
   },
   {
-   "id": 39,
+   "id": 45,
    "type": "timeseries",
    "title": "Database size",
    "description": "",
@@ -2039,7 +2352,7 @@
     "w": 12,
     "h": 8,
     "x": 12,
-    "y": 93
+    "y": 106
    },
    "fieldConfig": {
     "defaults": {

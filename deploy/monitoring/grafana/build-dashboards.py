@@ -136,6 +136,19 @@ overview = [
        desc="Above ~0.1 s means a Node process is CPU-bound and every request on it waits."),
     ts("API database pool", [("sum by (process, state) (dsu_db_pool_connections)", "{{process}} {{state}}")], "short"),
 
+    row("Email (Gmail first, then Brevo)"),
+    stat("Emails sent today", "sum(dsu_mail_sent_today)", "short", decimals=0,
+         desc="All providers, IST calendar day. Combined limit = sum of the daily limits."),
+    stat("Daily email limit used", "100 * sum(dsu_mail_sent_today) / clamp_min(sum(dsu_mail_daily_limit), 1)",
+         "percent", steps=gyr(75, 90), decimals=0),
+    stat("Gmail exhausted today", 'max(dsu_mail_exhausted{provider="gmail"}) or vector(0)', "none",
+         steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}],
+         desc="1 = Gmail reported its quota is used up; mail is going through Brevo."),
+    stat("Failed delivery attempts today", "sum(dsu_mail_failed_today)", "short", steps=gyr(1, 10), decimals=0),
+    ts("Emails today by provider (vs. limit)", [
+        ("dsu_mail_sent_today", "{{provider}} sent"),
+        ("dsu_mail_daily_limit", "{{provider}} limit")], "short", w=24),
+
     row("Database"),
     ts("Transactions per second", [(f"sum(rate(pg_stat_database_xact_commit{{{DB}}}[2m]))", "commits"),
                                    (f"sum(rate(pg_stat_database_xact_rollback{{{DB}}}[2m]))", "rollbacks")], "ops"),
@@ -176,7 +189,7 @@ def rule(uid, title, expr, op, value, for_, summary, severity="warning"):
             ]}
 
 
-EXPECTED_CONTAINERS = 7  # caddy, web, api-1, api-2, gotrue, storage, valkey
+EXPECTED_CONTAINERS = 8  # caddy, web, api-1, api-2, gotrue, storage, mailrelay, valkey
 rules = [
     rule("server-cpu", "Server CPU above 85%", CPU, "gt", 85, "10m",
          "CPU has been above 85% for 10 minutes. Check the Containers row for the busy service."),
@@ -195,6 +208,9 @@ rules = [
     rule("pgbouncer-waiting", "Requests waiting for a database connection",
          "sum(pgbouncer_pools_client_waiting_connections)", "gt", 10, "5m",
          "PgBouncer pool is exhausted; requests are queueing."),
+    rule("mail-limit", "Email daily limit nearly used up",
+         "100 * sum(dsu_mail_sent_today) / clamp_min(sum(dsu_mail_daily_limit), 1)", "gt", 90, "1m",
+         "Over 90% of today's Gmail + Brevo email allowance is used. Further emails will fail until tomorrow."),
     rule("scrape-down", "A monitored service stopped responding", "min(up)", "lt", 1, "2m",
          "One of the services (API, Caddy, Postgres, PgBouncer, exporters) is not reachable.", "critical"),
     rule("containers-missing", "An app container is not running",

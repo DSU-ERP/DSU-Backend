@@ -105,6 +105,17 @@ services:
       timeout: 5s
       retries: 3
 
+  # Internal SMTP relay for every app: Gmail first, Brevo after Gmail's daily
+  # quota (deploy/mailrelay). Private network only; no published port.
+  mailrelay:
+    <<: *defaults
+    image: ghcr.io/${GHCR_OWNER}/dsu-mailrelay:${MAILRELAY_TAG:-latest}
+    env_file: [env/mailrelay.env]
+    depends_on:
+      valkey: { condition: service_healthy }
+    read_only: true
+    mem_limit: 128m
+
   valkey:
     <<: *defaults
     image: valkey/valkey:${VALKEY_TAG:-8.1-alpine}
