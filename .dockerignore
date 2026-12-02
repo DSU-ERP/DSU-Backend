@@ -1,5 +1,14 @@
 .git
 node_modules
-.env*
+.env
+.env.*
 .local
+state
 test
+docs
+deploy
+graphify-out
+*.md
+*.crt
+*.txt
+render.yaml

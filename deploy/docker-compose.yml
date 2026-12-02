@@ -1,0 +1,129 @@
+# DSU ERP on the VPS. Lives in /srv/dsu/app next to Caddyfile and env/*.env.
+#   docker compose pull && docker compose up -d
+# PostgreSQL and PgBouncer run natively on the host, reachable from these
+# containers at 172.30.0.1 (the gateway of the external `dsu` network that
+# deploy/postgres/setup.sh creates). Only Caddy publishes ports.
+
+name: dsu
+
+x-defaults: &defaults
+  restart: unless-stopped
+  init: true                      # reaps PDF worker child processes, forwards SIGTERM
+  networks: [dsu]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+  security_opt: ["no-new-privileges:true"]
+
+x-api: &api
+  <<: *defaults
+  image: ghcr.io/${GHCR_OWNER}/dsu-backend:${API_TAG:-latest}
+  env_file: [env/api.env]
+  depends_on:
+    valkey: { condition: service_healthy }
+  stop_grace_period: 30s          # server.js drains in-flight work for up to 25 s
+  read_only: true
+  tmpfs: ["/tmp:size=64m"]
+
+services:
+  caddy:
+    <<: *defaults
+    image: caddy:${CADDY_TAG:-2.10.2-alpine}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"             # HTTP/3
+    environment:
+      WEB_DOMAIN: ${WEB_DOMAIN}
+      API_DOMAIN: ${API_DOMAIN}
+      MONITOR_DOMAIN: ${MONITOR_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data           # certificates: keep across restarts
+      - caddy_config:/config
+    networks:
+      dsu:
+        # Server-side calls to the public names (web -> auth, api -> storage
+        # and JWKS) stay inside this machine instead of leaving and re-entering.
+        aliases: ["${WEB_DOMAIN}", "${API_DOMAIN}"]
+    mem_limit: 256m
+
+  web:
+    <<: *defaults
+    image: ghcr.io/${GHCR_OWNER}/dsu-web:${WEB_TAG:-latest}
+    env_file: [env/web.env]
+    depends_on: [api-1]
+    mem_limit: 1g
+    environment:
+      NODE_OPTIONS: --max-old-space-size=768
+
+  # Two API processes: Node runs JavaScript on one core per process, so two
+  # use the 6 cores better and keep serving while one restarts. Only api-1
+  # runs the background sync/ranking/competency workers.
+  api-1:
+    <<: *api
+    networks:
+      dsu: { aliases: [api] }
+    mem_limit: 1280m
+    environment:
+      NODE_OPTIONS: --max-old-space-size=768
+      SYNC_WORKER: "on"
+      COMPETENCY_WORKER: "on"
+
+  api-2:
+    <<: *api
+    networks:
+      dsu: { aliases: [api] }
+    mem_limit: 1g
+    environment:
+      NODE_OPTIONS: --max-old-space-size=640
+      SYNC_WORKER: "off"
+      COMPETENCY_WORKER: "off"
+
+  gotrue:
+    <<: *defaults
+    image: supabase/gotrue:${GOTRUE_TAG}
+    env_file: [env/gotrue.env]
+    mem_limit: 192m
+    read_only: true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9999/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  storage:
+    <<: *defaults
+    image: supabase/storage-api:${STORAGE_TAG}
+    env_file: [env/storage.env]
+    volumes:
+      - /srv/dsu/files:/var/lib/storage
+    mem_limit: 320m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5000/status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  valkey:
+    <<: *defaults
+    image: valkey/valkey:${VALKEY_TAG:-8.1-alpine}
+    # Rate-limit counters only: nothing to persist, evict oldest when full.
+    command: >
+      valkey-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+      --save "" --appendonly no --protected-mode no
+    mem_limit: 320m
+    read_only: true
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+networks:
+  dsu:
+    external: true
+
+volumes:
+  caddy_data:
+  caddy_config:

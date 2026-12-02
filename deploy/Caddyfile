@@ -1,0 +1,83 @@
+# DSU ERP front door. Domains come from deploy/.env (WEB_DOMAIN, API_DOMAIN).
+# Caddy obtains and renews HTTPS certificates automatically.
+{
+	servers {
+		protocols h1 h2 h3
+		# Students on campus Wi-Fi share one IP; Docker is the only proxy hop.
+		trusted_proxies static private_ranges
+	}
+	# Request counts, status codes and latency per site, for monitoring.
+	metrics {
+		per_host
+	}
+}
+
+# Metrics for VictoriaMetrics, reachable only on the private Docker network
+# (port 2020 is not published to the internet).
+http://:2020 {
+	metrics
+}
+
+(common) {
+	encode zstd gzip
+	# HSTS and other security headers come from the apps (Next config, helmet).
+	header -Server
+	request_body {
+		max_size 16MB
+	}
+	log {
+		output stdout
+		format json
+		level WARN
+	}
+}
+
+{$WEB_DOMAIN} {
+	import common
+	# Hashed build assets never change: cache them for a year in browsers.
+	@static path /_next/static/*
+	header @static Cache-Control "public, max-age=31536000, immutable"
+	reverse_proxy web:3000 {
+		health_uri /health/live
+		health_interval 15s
+	}
+}
+
+{$API_DOMAIN} {
+	import common
+
+	# Self-hosted Supabase Auth (login, sign-up, password reset, JWKS).
+	handle_path /auth/v1/* {
+		reverse_proxy gotrue:9999
+	}
+
+	# Self-hosted Supabase Storage (private PDFs, 5-minute signed links).
+	handle_path /storage/v1/* {
+		reverse_proxy storage:5000
+	}
+
+	# The API's /metrics is for the private monitoring network only.
+	handle /metrics {
+		respond 404
+	}
+
+	# DSU API: two processes, each request goes to the less busy one.
+	handle {
+		reverse_proxy api-1:4000 api-2:4000 {
+			lb_policy least_conn
+			lb_try_duration 5s
+			health_uri /health/live
+			health_interval 10s
+			# AI and research requests can take up to 90 s.
+			transport http {
+				response_header_timeout 100s
+			}
+		}
+	}
+}
+
+# Grafana dashboards (has its own login).
+{$MONITOR_DOMAIN} {
+	import common
+	reverse_proxy grafana:3000
+}

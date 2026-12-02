@@ -1,0 +1,114 @@
+# DSU ERP monitoring: VictoriaMetrics (metrics store) + Grafana (dashboards,
+# alerts) + exporters. Separate compose project so app deploys never restart it.
+# Lives in /srv/dsu/monitoring:  docker compose up -d
+# Nothing here publishes a port; Grafana is reached through Caddy only.
+
+name: dsu-monitoring
+
+x-defaults: &defaults
+  restart: unless-stopped
+  networks: [dsu]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  victoriametrics:
+    <<: *defaults
+    image: victoriametrics/victoria-metrics:${VM_TAG:-v1.156.0}
+    command:
+      - -storageDataPath=/storage
+      - -retentionPeriod=90d
+      - -promscrape.config=/etc/vm/scrape.yml
+      - -promscrape.config.strictParse=true
+      - -memory.allowedPercent=60
+      - -search.latencyOffset=5s
+    volumes:
+      - vm_data:/storage
+      - ./scrape.yml:/etc/vm/scrape.yml:ro
+    mem_limit: 256m
+
+  grafana:
+    <<: *defaults
+    image: grafana/grafana:${GRAFANA_TAG:-13.3.2}
+    env_file: [/srv/dsu/app/env/monitoring.env]
+    environment:
+      GF_SERVER_ROOT_URL: https://${MONITOR_DOMAIN}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/dsu-overview.json
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+    depends_on: [victoriametrics]
+    mem_limit: 384m
+
+  # Host metrics need the host's own network view, so this one runs on the
+  # host network, listening only on the private Docker gateway address.
+  node-exporter:
+    restart: unless-stopped
+    image: prom/node-exporter:${NODE_EXPORTER_TAG:-v1.12.1}
+    network_mode: host
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=172.30.0.1:9100
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($|/)
+    volumes:
+      - /:/host:ro,rslave
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    mem_limit: 64m
+
+  postgres-exporter:
+    <<: *defaults
+    image: prometheuscommunity/postgres-exporter:${PG_EXPORTER_TAG:-v0.20.1}
+    env_file: [/srv/dsu/app/env/monitoring.env]   # DATA_SOURCE_NAME
+    command:
+      - --collector.stat_statements
+      - --collector.long_running_transactions
+      - --no-collector.wal
+    mem_limit: 64m
+
+  pgbouncer-exporter:
+    <<: *defaults
+    image: prometheuscommunity/pgbouncer-exporter:${PGB_EXPORTER_TAG:-v0.12.1}
+    env_file: [/srv/dsu/app/env/monitoring.env]   # PGBOUNCER_EXPORTER_CONNECTION_STRING
+    mem_limit: 32m
+
+  # Per-container CPU and memory. Trimmed to the metrics we chart.
+  cadvisor:
+    <<: *defaults
+    image: gcr.io/cadvisor/cadvisor:${CADVISOR_TAG:-v0.54.1}
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=15s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.service,com.docker.compose.project
+      - --disable_metrics=advtcp,cpu_topology,cpuset,hugetlb,memory_numa,percpu,process,referenced_memory,resctrl,sched,tcp,udp,disk,diskIO
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    devices: ["/dev/kmsg"]
+    privileged: true
+    security_opt: []
+    mem_limit: 128m
+
+networks:
+  dsu:
+    external: true
+
+volumes:
+  vm_data:
+  grafana_data:

@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: dsu
+    folder: DSU ERP
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false

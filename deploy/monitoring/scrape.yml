@@ -1,0 +1,38 @@
+# VictoriaMetrics scrape targets (Prometheus format). Every 15 s.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+
+scrape_configs:
+  - job_name: node
+    static_configs: [{ targets: ["172.30.0.1:9100"], labels: { instance: erp-prod-01 } }]
+
+  - job_name: postgres
+    static_configs: [{ targets: ["postgres-exporter:9187"], labels: { instance: erp-prod-01 } }]
+
+  - job_name: pgbouncer
+    static_configs: [{ targets: ["pgbouncer-exporter:9127"], labels: { instance: erp-prod-01 } }]
+
+  - job_name: containers
+    static_configs: [{ targets: ["cadvisor:8080"] }]
+    metric_relabel_configs:
+      # Keep only the container metrics the dashboards use.
+      - source_labels: [__name__]
+        regex: container_(cpu_usage_seconds_total|memory_working_set_bytes|spec_memory_limit_bytes|network_(receive|transmit)_bytes_total|last_seen)
+        action: keep
+
+  # Caddy: requests, status codes and latency per site (served on :2020 inside
+  # the private network only; see deploy/Caddyfile).
+  - job_name: caddy
+    static_configs: [{ targets: ["caddy:2020"] }]
+
+  # DSU API processes (src/platform/http/metrics.js).
+  - job_name: api
+    static_configs:
+      - targets: ["api-1:4000"]
+        labels: { process: api-1 }
+      - targets: ["api-2:4000"]
+        labels: { process: api-2 }
+
+  - job_name: victoriametrics
+    static_configs: [{ targets: ["127.0.0.1:8428"] }]

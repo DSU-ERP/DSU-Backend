@@ -36,3 +36,7 @@ Desktop.ini
 
 # graphify output: generated locally, never committed
 graphify-out/
+
+# Local secrets (VPS credentials, keys). Never commit.
+DSU_ERP Cloud On Fire Details.txt
+KEY.txt
