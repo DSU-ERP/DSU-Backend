@@ -7,3 +7,7 @@
 *.yml text eol=lf
 *.yaml text eol=lf
 *.md text eol=lf
+# Deploy files run on Linux: always LF, even in Windows checkouts.
+deploy/** text eol=lf
+Dockerfile text eol=lf
+*.sh text eol=lf
