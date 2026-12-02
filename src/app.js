@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { httpError, sameSecret, isPendingMigration } from "./platform/http/errors.js";
 import { schemaStatus } from "./platform/database/readiness.js";
+import { createMetrics, metricsAllowed } from "./platform/http/metrics.js";
 import { authVerifier } from "./modules/identity/auth.js";
 import { registerIdentityRoutes, forgetSession, clearSessions, resolveSession } from './modules/identity/routes.js';
 import { forgetStudentContext, clearStudentContexts } from './modules/students/context.js';
@@ -53,6 +54,7 @@ export async function buildApp({
     connectionTimeout: 100000, // above the web proxy's longest (90 s) AI deadline
     trustProxy: env.TRUST_PROXY === "1" ? 1 : false,
   });
+  const metrics = createMetrics({ pool });
   await app.register(helmet);
   await app.register(cors, {
     origin: (env.CORS_ORIGINS || "")
@@ -93,9 +95,10 @@ export async function buildApp({
     keyGenerator: (req) => "ingress:" + clientIp(req),
   });
   app.addHook("onRequest", async (req, reply) => {
-    if (req.url.startsWith("/health/")) return;
+    if (req.url.startsWith("/health/") || req.url === "/metrics") return;
     const result = await ingress(req);
     if (result.isExceeded) {
+      req.dsuIngressLimited = true;
       reply.header("Retry-After", String(result.ttlInSeconds));
       throw httpError(
         429,
@@ -115,6 +118,7 @@ export async function buildApp({
     return payload;
   });
   app.addHook("onResponse", async (req, reply) => {
+    metrics.observe(req, reply);
     app.log.info(
       {
         requestId: req.id,
@@ -185,6 +189,12 @@ export async function buildApp({
         "request_failed",
       );
     reply.code(status).send({ error: { code, message, requestId: req.id } });
+  });
+  // Prometheus scrape endpoint: private network only, never through Caddy.
+  app.get("/metrics", { config: { rateLimit: false } }, async (req, reply) => {
+    if (!metricsAllowed(req)) throw httpError(404, "NOT_FOUND", "Not found.");
+    reply.header("Content-Type", metrics.registry.contentType);
+    return metrics.registry.metrics();
   });
   app.get("/health/live", { config: { rateLimit: false } }, async () => ({
     status: "ok",
