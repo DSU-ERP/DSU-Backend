@@ -1,5 +1,6 @@
 import pg from "pg";
 import { readFileSync } from "node:fs";
+import { isPrivateDatabaseHost } from "../../platform/database/private-host.js";
 
 // Return SQL DATE values as their literal YYYY-MM-DD text. pg's default turns
 // them into local-midnight Date objects, which shifts the day in non-UTC zones
@@ -13,7 +14,7 @@ export function createPool(url, env = process.env) {
   for (const key of ["sslmode", "sslcert", "sslkey", "sslrootcert"])
     parsed.searchParams.delete(key);
   const useTls = env.DATABASE_SSL !== "false";
-  if (!useTls && !["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname))
+  if (!useTls && !isPrivateDatabaseHost(parsed.hostname))
     throw new Error("TLS is required for remote databases");
   const pool = new pg.Pool({
     connectionString: parsed.toString(),

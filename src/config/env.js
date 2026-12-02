@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { keysValid } from "../platform/crypto/secrets.js";
+import { isPrivateDatabaseHost } from "../platform/database/private-host.js";
 const origin = z
   .string()
   .url()
@@ -146,7 +147,12 @@ const schema = z
         );
       if (!env.SUPABASE_URL.startsWith("https:"))
         invalid("SUPABASE_URL", "HTTPS required");
-      if (env.DATABASE_SSL !== "true") invalid("DATABASE_SSL", "TLS required");
+      // TLS may be off only for a database on this machine or a private network.
+      if (
+        env.DATABASE_SSL !== "true" &&
+        !(URL.canParse(env.DATABASE_URL) && isPrivateDatabaseHost(new URL(env.DATABASE_URL).hostname))
+      )
+        invalid("DATABASE_SSL", "TLS required");
       if (env.RATE_LIMIT_MODE !== "redis")
         invalid("RATE_LIMIT_MODE", "Use shared Redis in production");
     }
