@@ -88,6 +88,8 @@ const schema = z
     SYNC_INTERVAL_HOURS: blank(z.coerce.number().int().min(1).max(168).default(24)),
     RANKING_INTERVAL_HOURS: blank(z.coerce.number().int().min(1).max(168).default(24)),
     DSU_ENVIRONMENT: blank(z.enum(["development", "staging", "production", "testing"]).optional()),
+    // "placement" serves students only placement work (src/modules/intelligence/scope.js).
+    STUDENT_PORTAL_SCOPE: blank(z.enum(["placement", "full"]).default("placement")),
     COMPETENCY_TESTING: z.enum(["true", "false"]).default("false"),
     COMPETENCY_WORKER: z.enum(["on", "off"]).default("on"),
     LOG_LEVEL: z

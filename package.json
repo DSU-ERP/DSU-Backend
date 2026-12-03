@@ -14,7 +14,7 @@
     "dev": "node --env-file=.env --watch src/server.js",
     "start": "node --env-file-if-exists=.env src/server.js",
     "mcp:web-search": "node --env-file-if-exists=.env mcp/web-search-server.js",
-    "test": "node --no-wasm-tier-up --test --test-concurrency=1",
+    "test": "node --no-wasm-tier-up --import ./test/full-scope.setup.js --test --test-concurrency=1",
     "db:check": "node --env-file-if-exists=.env --env-file-if-exists=.env.operator scripts/db-check.js",
     "db:migrate": "node --env-file-if-exists=.env --env-file-if-exists=.env.operator scripts/migrate.js",
     "db:migrate:testing": "node --env-file-if-exists=.env.testing --env-file-if-exists=.env.testing.operator scripts/migrate-testing.js",

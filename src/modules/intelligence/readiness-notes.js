@@ -1,4 +1,5 @@
 import { PLATFORM_LABELS } from "./constants.js";
+import { PLACEMENT_PLATFORMS, placementOnly } from "./scope.js";
 
 // Descriptive placement readiness. There is deliberately no numeric score:
 // every item is a plain statement backed by a stored value, or a note that
@@ -61,17 +62,26 @@ export function readinessNotes({
     provenance: hasCgpa ? "institution_verified" : "unavailable",
   });
 
-  // 2. Profile completeness: skills onboarding.
+  // 2. Profile completeness: skills onboarding, or in the placement-only
+  // portal, whether GitHub and LeetCode are linked.
+  if (placementOnly()) {
+    const missing = PLACEMENT_PLATFORMS.filter((p) => byPlatform[p]?.state !== "linked");
+    onboarding = { complete: missing.length === 0, missing };
+  }
   const missingSections = (onboarding.missing || []).map(sectionLabel);
   items.push({
     key: "profile_completeness",
     label: "Profile completeness",
     state: onboarding.complete ? "met" : "missing",
-    detail: onboarding.complete
-      ? "Skills onboarding is complete."
-      : missingSections.length
-        ? "Skills onboarding is not complete. Still to do: " + list(missingSections) + "."
-        : "Skills onboarding is not complete.",
+    detail: placementOnly()
+      ? onboarding.complete
+        ? "GitHub and LeetCode are linked."
+        : "Still to link: " + list(missingSections) + "."
+      : onboarding.complete
+        ? "Skills onboarding is complete."
+        : missingSections.length
+          ? "Skills onboarding is not complete. Still to do: " + list(missingSections) + "."
+          : "Skills onboarding is not complete.",
     provenance: "student_submitted",
   });
 
@@ -109,8 +119,9 @@ export function readinessNotes({
   items.push({ key: "verified_projects", label: "Verified technical projects", ...projects });
 
   // 4. Coding platforms, each labelled with where its values come from.
-  const present = CODING.filter((p) => byPlatform[p]?.state === "linked");
-  const notProvided = CODING.filter((p) => byPlatform[p]?.state !== "linked");
+  const coding = placementOnly() ? CODING.filter((p) => PLACEMENT_PLATFORMS.includes(p)) : CODING;
+  const present = coding.filter((p) => byPlatform[p]?.state === "linked");
+  const notProvided = coding.filter((p) => byPlatform[p]?.state !== "linked");
   const platformsHidden = !self && visibility.platforms === false;
   const describe = (p) => {
     const ownership = byPlatform[p].ownership;

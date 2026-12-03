@@ -3,6 +3,7 @@
 // Hugging Face public API, link-only platforms), manual refresh and featured
 // projects. GET /student/skills/profile and POST /student/skills/summary live in
 // profile-routes.js. Responses never include tokens, ciphers or OAuth state.
+import { placementOnly } from "./scope.js";
 import { nameMatch } from "./name-match.js";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -35,6 +36,8 @@ async function skillsTableReady(client) {
 
 /** True when a linked student still has to complete the current skills onboarding. */
 export async function onboardingRequired(client, studentId) {
+  // The placement-only student portal does not require skills onboarding.
+  if (placementOnly()) return false;
   // Before the intelligence migration is applied there is nothing to complete.
   if (!(await skillsTableReady(client))) return false;
   // Profile and platform states in one round trip (the database is cross-region).
