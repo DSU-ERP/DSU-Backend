@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { withActor } from "../../integrations/supabase/db.js";
 import { httpError, databaseError } from "../../platform/http/errors.js";
-import { profileSchema } from "./profile.js";
+import { LOCKED_PROFILE_KEYS, keepLockedDetails, profileSchema } from "./profile.js";
 const academicSchema = z
   .object({
     enrollmentNo: z.string().trim().max(80).default(""),
@@ -141,8 +141,8 @@ export function registerRegistrationRoutes(api, { pool }) {
         if (linked)
           await client.query(
             `INSERT INTO student.profiles(user_id,details,onboarded) VALUES($1,$2,true)
-          ON CONFLICT(user_id) DO UPDATE SET details=EXCLUDED.details,onboarded=true,revision=student.profiles.revision+1,updated_at=now()`,
-            [req.actor.id, JSON.stringify(details)],
+          ON CONFLICT(user_id) DO UPDATE SET details=${keepLockedDetails("$3")},onboarded=true,revision=student.profiles.revision+1,updated_at=now()`,
+            [req.actor.id, JSON.stringify(details), LOCKED_PROFILE_KEYS],
           );
       }
       await client.query(

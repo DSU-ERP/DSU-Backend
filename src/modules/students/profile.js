@@ -56,6 +56,28 @@ export const profileSchema = z
   })
   .strict();
 
+/**
+ * Profile details a student cannot change once registered. Students see them
+ * read only; the database keeps the stored values whatever a request sends,
+ * so only the campus can correct them. Links, documents and preferences stay
+ * editable.
+ */
+export const LOCKED_PROFILE_KEYS = Object.freeze([
+  "fullName", "phone", "city", "university", "campus", "school", "department",
+  "program", "specialization", "semester", "graduationYear", "dreamRoles", "bio",
+  "attendanceGoal",
+]);
+
+/**
+ * SQL for the details an upsert into student.profiles stores. For a registered
+ * (onboarded) profile, locked keys come from the stored row and the request's
+ * values for them are ignored. keysParam is the $n holding LOCKED_PROFILE_KEYS.
+ */
+export const keepLockedDetails = (keysParam) => `CASE WHEN student.profiles.onboarded
+  THEN (EXCLUDED.details - ${keysParam}::text[]) || COALESCE((SELECT jsonb_object_agg(e.key, e.value)
+    FROM jsonb_each(student.profiles.details) e WHERE e.key = ANY(${keysParam}::text[])), '{}'::jsonb)
+  ELSE EXCLUDED.details END`;
+
 export function registerProfileRoutes(api, { pool }) {
   api.get("/student/profile", async (req) =>
     runStudent(pool, req.actor.id, async (client, official) => {
@@ -86,13 +108,14 @@ export function registerProfileRoutes(api, { pool }) {
       const { rows } = await client.query(
         `INSERT INTO student.profiles(user_id,details,onboarded)
         SELECT $1,$2,$3 WHERE $4=0 OR EXISTS(SELECT 1 FROM student.profiles WHERE user_id=$1)
-        ON CONFLICT(user_id) DO UPDATE SET details=EXCLUDED.details,onboarded=student.profiles.onboarded OR EXCLUDED.onboarded,
+        ON CONFLICT(user_id) DO UPDATE SET details=${keepLockedDetails("$5")},onboarded=student.profiles.onboarded OR EXCLUDED.onboarded,
         revision=student.profiles.revision+1,updated_at=now() WHERE student.profiles.revision=$4 RETURNING revision,onboarded`,
         [
           req.actor.id,
           JSON.stringify(input.details),
           input.complete,
           input.revision,
+          LOCKED_PROFILE_KEYS,
         ],
       );
       if (!rows[0])
