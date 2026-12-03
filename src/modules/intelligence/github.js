@@ -45,7 +45,10 @@ export function classifyGitHubError(error, now = Date.now()) {
   if (status === 404 || (gqlErrors.length && gqlErrors.every((e) => e?.type === "NOT_FOUND")))
     return new ProviderError("PLATFORM_ACCOUNT_NOT_FOUND", "GitHub account not found.", { status });
   if (status === 403) return new ProviderError("PROVIDER_FORBIDDEN", "GitHub refused the request.", { status });
-  return new ProviderError("PROVIDER_UNAVAILABLE", "GitHub is unavailable.", { status });
+  const detail = gqlErrors.length
+    ? gqlErrors.slice(0, 5).map((e) => `${String(e?.type || "ERROR").slice(0, 40)}@${(Array.isArray(e?.path) ? e.path : []).join(".").slice(0, 80)}`).join(",")
+    : error?.name && error.name !== "Error" ? String(error.name).slice(0, 60) : undefined;
+  return new ProviderError("PROVIDER_UNAVAILABLE", "GitHub is unavailable.", { status, detail });
 }
 
 // ---- Pure helpers ------------------------------------------------------------

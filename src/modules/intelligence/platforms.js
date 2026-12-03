@@ -181,11 +181,13 @@ export function isPlatform(value) {
  * FINE_GRAINED_TOKEN_REQUIRED.
  */
 export class ProviderError extends Error {
-  constructor(code, message, { status, retryAt } = {}) {
+  constructor(code, message, { status, retryAt, detail } = {}) {
     super(message);
     this.name = "ProviderError";
     this.code = code;
     this.providerStatus = status ?? null;
     this.retryAt = retryAt ?? null;
+    // Safe diagnostics only (error types and field paths), never tokens or text.
+    this.detail = detail ?? null;
   }
 }

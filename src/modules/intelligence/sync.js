@@ -497,7 +497,14 @@ export async function runJob(ctx, job) {
       ctx.log?.({ event: "sync_job_stale", jobId: String(job.id), platform: job.platform, code });
       return "cancelled";
     }
-    ctx.log?.({ event: "sync_job_failed", jobId: String(job.id), platform: job.platform, code });
+    ctx.log?.({
+      event: "sync_job_failed",
+      jobId: String(job.id),
+      platform: job.platform,
+      code,
+      ...(error?.providerStatus ? { providerStatus: error.providerStatus } : {}),
+      ...(error?.detail ? { detail: error.detail } : {}),
+    });
     return "failed";
   }
 }
