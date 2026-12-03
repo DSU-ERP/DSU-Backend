@@ -223,14 +223,15 @@ const REPO_FIELDS = `
   rootTree: object(expression: "HEAD:") { ... on Tree { entries { name type } } }
   workflows: object(expression: "HEAD:.github/workflows") { ... on Tree { entries { name } } }
 `;
-export const PROFILE_QUERY = `query($login: String!) {
+/** Profile query; `own`/`org` cap how many repositories are read in full. */
+export const profileQuery = (own = 100, org = 50) => `query($login: String!) {
   viewer { login databaseId }
   user(login: $login) {
     login databaseId url
     publicRepos: repositories(privacy: PUBLIC, ownerAffiliations: [OWNER]) { totalCount }
-    repositories(first: 100, privacy: PUBLIC, ownerAffiliations: [OWNER], isFork: false,
+    repositories(first: ${own}, privacy: PUBLIC, ownerAffiliations: [OWNER], isFork: false,
       orderBy: { field: PUSHED_AT, direction: DESC }) { totalCount nodes { ${REPO_FIELDS} } }
-    organizationRepositories: repositories(first: 50, privacy: PUBLIC, ownerAffiliations: [ORGANIZATION_MEMBER], isFork: false,
+    organizationRepositories: repositories(first: ${org}, privacy: PUBLIC, ownerAffiliations: [ORGANIZATION_MEMBER], isFork: false,
       orderBy: { field: PUSHED_AT, direction: DESC }) { totalCount nodes { ${REPO_FIELDS} } }
     pinnedItems(first: 6, types: [REPOSITORY]) { nodes { ... on Repository { isPrivate ${REPO_FIELDS} } } }
     contributionsCollection {
@@ -240,6 +241,11 @@ export const PROFILE_QUERY = `query($login: String!) {
     }
   }
 }`;
+export const PROFILE_QUERY = profileQuery();
+// GitHub answers 502/504 when a query times out on its side, which happens for
+// accounts with many large repositories. Those get one retry with fewer repositories.
+const LIGHT_PROFILE_QUERY = profileQuery(30, 10);
+const timedOut = (error) => [502, 504].includes(error?.status ?? error?.response?.status);
 
 /** Sums the student's weekly additions (`a`) over the last 52 weeks. */
 export function sumAdditions(stats, userId, login, now = Date.now()) {
@@ -414,13 +420,20 @@ export function createGitHub({ clientId, clientSecret, redirectUrl, fetch, now =
     async fetchProfile(token, { login, externalId } = {}) {
       return wrap(async () => {
         const octokit = client(token);
-        let data = await octokit.graphql(PROFILE_QUERY, { login: login || "ghost" }).catch((error) => {
+        let query = PROFILE_QUERY;
+        const run = (vars) =>
+          octokit.graphql(query, vars).catch((error) => {
+            if (!timedOut(error) || query === LIGHT_PROFILE_QUERY) throw error;
+            query = LIGHT_PROFILE_QUERY;
+            return octokit.graphql(query, vars);
+          });
+        let data = await run({ login: login || "ghost" }).catch((error) => {
           // A renamed account makes user(login) NOT_FOUND; retry with the viewer's login.
           if (error?.data?.viewer?.login && error.errors?.every((e) => e?.type === "NOT_FOUND")) return { renamed: error.data.viewer.login };
           throw error;
         });
         if (data.renamed || (data.user && data.viewer && data.user.databaseId !== data.viewer.databaseId))
-          data = await octokit.graphql(PROFILE_QUERY, { login: data.renamed || data.viewer.login });
+          data = await run({ login: data.renamed || data.viewer.login });
         const viewer = data.viewer;
         if (!viewer || (externalId && String(viewer.databaseId) !== String(externalId)))
           throw new ProviderError("CREDENTIAL_INVALID", "The credential belongs to a different GitHub account.");

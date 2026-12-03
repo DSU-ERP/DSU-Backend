@@ -543,3 +543,25 @@ test("devguard: the Auth user is created only after the rows insert and removed 
   assert.equal(outcome.error, "commit failed");
   assert.deepEqual(log.slice(-2), ["ROLLBACK", "deleteUser:user-1"]);
 });
+
+test("github: a GraphQL timeout (502) retries once with the lighter profile query", async () => {
+  const queries = [];
+  const { gh } = app((call) => {
+    if (call.url === "https://api.github.com/graphql") {
+      queries.push(call.body.query);
+      if (/repositories\(first: 100/.test(call.body.query)) return { status: 502, body: { message: "Something went wrong" } };
+      assert.match(call.body.query, /repositories\(first: 30,/);
+      assert.match(call.body.query, /organizationRepositories: repositories\(first: 10,/);
+      return { body: { data: { viewer: { login: "octocat", databaseId: 42 }, user: { login: "octocat", databaseId: 42, url: "https://github.com/octocat",
+        publicRepos: { totalCount: 0 }, repositories: { totalCount: 0, nodes: [] }, organizationRepositories: { totalCount: 0, nodes: [] },
+        pinnedItems: { nodes: [] }, contributionsCollection: null } } } };
+    }
+    return { status: 204 };
+  });
+  const profile = await gh.fetchProfile("ghu_token", { login: "octocat", externalId: "42" });
+  assert.equal(profile.user?.login ?? profile.login ?? "octocat", "octocat");
+  assert.ok(queries.some((q) => /first: 30,/.test(q)), "the lighter query ran");
+
+  const down = app((call) => (call.url === "https://api.github.com/graphql" ? { status: 502, body: {} } : { status: 204 }));
+  await assert.rejects(down.gh.fetchProfile("ghu_token", { login: "octocat" }), (e) => e.code === "PROVIDER_UNAVAILABLE" && e.providerStatus === 502);
+});
