@@ -223,17 +223,22 @@ const REPO_FIELDS = `
   rootTree: object(expression: "HEAD:") { ... on Tree { entries { name type } } }
   workflows: object(expression: "HEAD:.github/workflows") { ... on Tree { entries { name } } }
 `;
-/** Profile query; `own`/`org` cap how many repositories are read in full. */
-export const profileQuery = (own = 100, org = 50) => `query($login: String!) {
+// Basic repository fields: no file lookups. Used when a page of repositories
+// with the full fields times out on GitHub's side.
+const BASIC_REPO_FIELDS = `
+  databaseId name nameWithOwner url description isFork isArchived pushedAt updatedAt
+  stargazerCount forkCount owner { login __typename }
+  primaryLanguage { name }
+  licenseInfo { spdxId }
+  homepageUrl
+`;
+/** Account, contributions and pinned repositories (repository lists are paged separately). */
+export const profileQuery = (fields = REPO_FIELDS) => `query($login: String!) {
   viewer { login databaseId }
   user(login: $login) {
     login databaseId url
     publicRepos: repositories(privacy: PUBLIC, ownerAffiliations: [OWNER]) { totalCount }
-    repositories(first: ${own}, privacy: PUBLIC, ownerAffiliations: [OWNER], isFork: false,
-      orderBy: { field: PUSHED_AT, direction: DESC }) { totalCount nodes { ${REPO_FIELDS} } }
-    organizationRepositories: repositories(first: ${org}, privacy: PUBLIC, ownerAffiliations: [ORGANIZATION_MEMBER], isFork: false,
-      orderBy: { field: PUSHED_AT, direction: DESC }) { totalCount nodes { ${REPO_FIELDS} } }
-    pinnedItems(first: 6, types: [REPOSITORY]) { nodes { ... on Repository { isPrivate ${REPO_FIELDS} } } }
+    pinnedItems(first: 6, types: [REPOSITORY]) { nodes { ... on Repository { isPrivate ${fields} } } }
     contributionsCollection {
       contributionCalendar { totalContributions weeks { contributionDays { date contributionCount } } }
       totalCommitContributions
@@ -241,10 +246,20 @@ export const profileQuery = (own = 100, org = 50) => `query($login: String!) {
     }
   }
 }`;
+/** One page of the student's own (OWNER) or organisation (ORGANIZATION_MEMBER) public repositories. */
+export const repositoriesQuery = (affiliation, fields = REPO_FIELDS) => `query($login: String!, $first: Int!, $after: String) {
+  user(login: $login) {
+    repositories(first: $first, after: $after, privacy: PUBLIC, ownerAffiliations: [${affiliation}], isFork: false,
+      orderBy: { field: PUSHED_AT, direction: DESC }) { totalCount pageInfo { hasNextPage endCursor } nodes { ${fields} } }
+  }
+}`;
 export const PROFILE_QUERY = profileQuery();
-// GitHub answers 502/504 when a query times out on its side, which happens for
-// accounts with many large repositories. Those get one retry with fewer repositories.
-const LIGHT_PROFILE_QUERY = profileQuery(30, 10);
+// GitHub answers 502/504 when a query times out on its side (for example a
+// repository with a very large file tree). Small pages keep each request light;
+// a page that still times out is read again without the file lookups.
+const PAGE_SIZE = 20;
+const OWN_LIMIT = 100;
+const ORG_LIMIT = 50;
 const timedOut = (error) => [502, 504].includes(error?.status ?? error?.response?.status);
 
 /** Sums the student's weekly additions (`a`) over the last 52 weeks. */
@@ -420,23 +435,49 @@ export function createGitHub({ clientId, clientSecret, redirectUrl, fetch, now =
     async fetchProfile(token, { login, externalId } = {}) {
       return wrap(async () => {
         const octokit = client(token);
-        let query = PROFILE_QUERY;
-        const run = (vars) =>
-          octokit.graphql(query, vars).catch((error) => {
-            if (!timedOut(error) || query === LIGHT_PROFILE_QUERY) throw error;
-            query = LIGHT_PROFILE_QUERY;
-            return octokit.graphql(query, vars);
-          });
-        let data = await run({ login: login || "ghost" }).catch((error) => {
+        // Runs a query; on a GitHub timeout, runs its lighter version once.
+        const lighter = async (full, light, vars) => {
+          try {
+            // No in-process retry of the full query: a timeout goes straight to the lighter one.
+            return await octokit.graphql(full, { ...vars, request: { retries: 0 } });
+          } catch (error) {
+            if (!timedOut(error)) throw error;
+            return octokit.graphql(light, vars);
+          }
+        };
+        const profile = (vars) => lighter(PROFILE_QUERY, profileQuery(BASIC_REPO_FIELDS), vars);
+        let data = await profile({ login: login || "ghost" }).catch((error) => {
           // A renamed account makes user(login) NOT_FOUND; retry with the viewer's login.
           if (error?.data?.viewer?.login && error.errors?.every((e) => e?.type === "NOT_FOUND")) return { renamed: error.data.viewer.login };
           throw error;
         });
         if (data.renamed || (data.user && data.viewer && data.user.databaseId !== data.viewer.databaseId))
-          data = await run({ login: data.renamed || data.viewer.login });
+          data = await profile({ login: data.renamed || data.viewer.login });
         const viewer = data.viewer;
         if (!viewer || (externalId && String(viewer.databaseId) !== String(externalId)))
           throw new ProviderError("CREDENTIAL_INVALID", "The credential belongs to a different GitHub account.");
+        if (data.user) {
+          const pages = async (affiliation, limit) => {
+            const nodes = [];
+            let totalCount = 0;
+            let after = null;
+            while (nodes.length < limit) {
+              const vars = { login: data.user.login, first: Math.min(PAGE_SIZE, limit - nodes.length), after };
+              const page = (await lighter(repositoriesQuery(affiliation), repositoriesQuery(affiliation, BASIC_REPO_FIELDS), vars))?.user
+                ?.repositories;
+              if (!page) break;
+              totalCount = int(page.totalCount);
+              nodes.push(...(page.nodes || []));
+              if (!page.pageInfo?.hasNextPage || !page.pageInfo.endCursor) break;
+              after = page.pageInfo.endCursor;
+            }
+            return { totalCount, nodes };
+          };
+          data = {
+            ...data,
+            user: { ...data.user, repositories: await pages("OWNER", OWN_LIMIT), organizationRepositories: await pages("ORGANIZATION_MEMBER", ORG_LIMIT) },
+          };
+        }
         const user = data.user;
         if (!user) throw new ProviderError("PLATFORM_ACCOUNT_NOT_FOUND", "GitHub account not found.");
         const owned = (user.repositories?.nodes || []).map(normalizeRepository).filter(Boolean).filter((r) => !r.isFork);

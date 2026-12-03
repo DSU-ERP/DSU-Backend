@@ -312,15 +312,22 @@ function profileGraph() {
   };
 }
 
+/** Answers the split GitHub queries (profile, own repositories page, organisation page) from one graph. */
+function graphReply(graph, query) {
+  if (/ORGANIZATION_MEMBER/.test(query)) return { data: { user: { repositories: graph.user.organizationRepositories || { totalCount: 0, nodes: [] } } } };
+  if (/\$after/.test(query)) return { data: { user: { repositories: graph.user.repositories } } };
+  return { data: graph };
+}
+
 test("github: fetchProfile uses GraphQL and contributor stats (202 pending, 204 empty)", async () => {
   const week = Math.floor((Date.now() - 7 * DAY) / 1000);
   const old = Math.floor((Date.now() - 400 * DAY) / 1000);
   const { gh, calls } = app((call) => {
     if (call.url === "https://api.github.com/graphql") {
-      assert.match(call.body.query, /pinnedItems\(first: 6, types: \[REPOSITORY\]\)/);
       assert.match(call.body.query, /privacy: PUBLIC/);
       assert.equal(call.body.variables.login, "octocat");
-      return { body: { data: profileGraph() } };
+      if (!/\$after/.test(call.body.query)) assert.match(call.body.query, /pinnedItems\(first: 6, types: \[REPOSITORY\]\)/);
+      return { body: graphReply(profileGraph(), call.body.query) };
     }
     if (call.url.endsWith("/repos/octocat/alpha/stats/contributors"))
       return { body: [{ author: { id: 42, login: "octocat" }, weeks: [{ w: week, a: 120, d: 5, c: 3 }, { w: old, a: 999, d: 0, c: 1 }] }, { author: { id: 7, login: "other" }, weeks: [{ w: week, a: 50 }] }] };
@@ -361,10 +368,9 @@ test("github: organisation repositories are collected with commit share; own-rep
     owner: { login: "dsu-club", __typename: "Organization" }, ...extra });
   const { gh, calls } = app((call) => {
     if (call.url === "https://api.github.com/graphql") {
-      assert.match(call.body.query, /ownerAffiliations: \[ORGANIZATION_MEMBER\]/);
       const graph = profileGraph();
       graph.user.organizationRepositories = { totalCount: 2, nodes: [orgNode(70, "club-site"), orgNode(71, "forked", { isFork: true })] };
-      return { body: { data: graph } };
+      return { body: graphReply(graph, call.body.query) };
     }
     if (call.url.endsWith("/repos/dsu-club/club-site/stats/contributors"))
       return { body: [{ author: { id: 42, login: "octocat" }, total: 12, weeks: [{ w: week, a: 400 }] }, { author: { id: 7, login: "other" }, total: 28, weeks: [] }] };
@@ -544,23 +550,29 @@ test("devguard: the Auth user is created only after the rows insert and removed 
   assert.deepEqual(log.slice(-2), ["ROLLBACK", "deleteUser:user-1"]);
 });
 
-test("github: a GraphQL timeout (502) retries once with the lighter profile query", async () => {
-  const queries = [];
+test("github: repositories are read in pages, and a page that times out is read again without file lookups", async () => {
+  const many = Array.from({ length: 25 }, (_, n) => repoNode(100 + n, "repo" + n));
+  const seen = [];
   const { gh } = app((call) => {
-    if (call.url === "https://api.github.com/graphql") {
-      queries.push(call.body.query);
-      if (/repositories\(first: 100/.test(call.body.query)) return { status: 502, body: { message: "Something went wrong" } };
-      assert.match(call.body.query, /repositories\(first: 30,/);
-      assert.match(call.body.query, /organizationRepositories: repositories\(first: 10,/);
-      return { body: { data: { viewer: { login: "octocat", databaseId: 42 }, user: { login: "octocat", databaseId: 42, url: "https://github.com/octocat",
-        publicRepos: { totalCount: 0 }, repositories: { totalCount: 0, nodes: [] }, organizationRepositories: { totalCount: 0, nodes: [] },
-        pinnedItems: { nodes: [] }, contributionsCollection: null } } } };
+    if (call.url !== "https://api.github.com/graphql") return { status: 204 };
+    const q = call.body.query;
+    if (/ORGANIZATION_MEMBER/.test(q)) return { body: { data: { user: { repositories: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } } } };
+    if (/\$after/.test(q)) {
+      const full = /readmeMd/.test(q);
+      seen.push([call.body.variables.after, call.body.variables.first, full]);
+      // The second page holds a repository GitHub cannot read in time.
+      if (call.body.variables.after === "p1" && full) return { status: 502, body: { message: "Something went wrong" } };
+      const start = call.body.variables.after === "p1" ? 20 : 0;
+      const nodes = many.slice(start, start + call.body.variables.first);
+      return { body: { data: { user: { repositories: { totalCount: 25, pageInfo: { hasNextPage: start + nodes.length < 25, endCursor: "p1" }, nodes } } } } };
     }
-    return { status: 204 };
+    return { body: { data: profileGraph() } };
   });
   const profile = await gh.fetchProfile("ghu_token", { login: "octocat", externalId: "42" });
-  assert.equal(profile.user?.login ?? profile.login ?? "octocat", "octocat");
-  assert.ok(queries.some((q) => /first: 30,/.test(q)), "the lighter query ran");
+  assert.equal(profile.repositories.length, 25, "all pages are read");
+  assert.equal(profile.originalRepos, 25);
+  assert.deepEqual(seen.map(([after, first, full]) => [after, first, full]), [[null, 20, true], ["p1", 20, true], ["p1", 20, false]]);
+  assert.equal(profile.repositories.find((r) => r.id === 120).evidence.observed, false, "the lighter page has no file evidence");
 
   const down = app((call) => (call.url === "https://api.github.com/graphql" ? { status: 502, body: {} } : { status: 204 }));
   await assert.rejects(down.gh.fetchProfile("ghu_token", { login: "octocat" }), (e) => e.code === "PROVIDER_UNAVAILABLE" && e.providerStatus === 502);
