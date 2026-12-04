@@ -49,7 +49,23 @@ After=docker.service network-online.target
 [Service]
 LimitNOFILE=65535
 EOF
+# GoTrue and Storage hold pooled connections that die when Postgres restarts
+# (unattended security updates restart it) and do not reconnect by themselves.
+# This unit is part of Postgres: every Postgres (re)start restarts them too.
+cat > /etc/systemd/system/dsu-db-reconnect.service <<UNIT
+[Unit]
+Description=Restart DSU auth and storage containers after PostgreSQL restarts
+After=postgresql@$PG-main.service docker.service
+PartOf=postgresql@$PG-main.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'sleep 3; for c in dsu-gotrue-1 dsu-storage-1; do docker inspect "\$\$c" >/dev/null 2>&1 && docker restart "\$\$c" >/dev/null || true; done'
+[Install]
+WantedBy=postgresql@$PG-main.service
+UNIT
 systemctl daemon-reload
+systemctl enable dsu-db-reconnect.service >/dev/null
 # Reload applies most settings with no interruption; restart only when a
 # setting needs it (first install, shared_buffers, ...), so re-running this
 # script never cuts the connections of running services.

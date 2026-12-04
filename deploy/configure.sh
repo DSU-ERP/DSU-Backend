@@ -67,6 +67,10 @@ GOTRUE_DB_DRIVER=postgres
 GOTRUE_DB_DATABASE_URL=postgres://supabase_auth_admin:$SUPABASE_AUTH_ADMIN_PASSWORD@$DB_HOST:5432/dsu?search_path=auth
 GOTRUE_DB_MAX_POOL_SIZE=10
 GOTRUE_DB_MAX_IDLE_POOL_SIZE=10
+# Retire idle and old connections, so connections cut by a Postgres restart
+# (for example after a security update) are replaced instead of reused.
+GOTRUE_DB_CONN_MAX_IDLE_TIME=60s
+GOTRUE_DB_CONN_MAX_LIFETIME=30m
 GOTRUE_SITE_URL=$WEB
 GOTRUE_URI_ALLOW_LIST=$WEB/**
 GOTRUE_DISABLE_SIGNUP=false
