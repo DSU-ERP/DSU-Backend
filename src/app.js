@@ -1,4 +1,4 @@
-import { studentResourceOff } from "./modules/intelligence/scope.js";
+import { officerToolsOff, studentResourceOff } from "./modules/intelligence/scope.js";
 import { registerOfficerTools } from "./modules/students/officer-tools.js";
 import { createStudentAI } from "./modules/students/ai.js";
 import Fastify, { LogController } from "fastify";
@@ -263,7 +263,7 @@ export async function buildApp({
     });
     // Student features switched off by STUDENT_PORTAL_SCOPE answer as unknown.
     api.addHook("onRequest", async (req) => {
-      if (studentResourceOff(req.url)) throw httpError(404, "NOT_FOUND", "This feature is not available.");
+      if (studentResourceOff(req.url) || officerToolsOff(req.url)) throw httpError(404, "NOT_FOUND", "This feature is not available.");
     });
     registerIdentityRoutes(api, { pool });
     registerRegistrationRoutes(api, {pool});

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { placementOnly, studentResourceOff } from "../src/modules/intelligence/scope.js";
+import { officerToolsOff, placementOnly, studentResourceOff } from "../src/modules/intelligence/scope.js";
 import { onboardingRequired } from "../src/modules/intelligence/student-routes.js";
 import { readinessNotes } from "../src/modules/intelligence/readiness-notes.js";
 
@@ -28,6 +28,16 @@ test("placement mode switches off every non-placement student resource", () => {
       assert.equal(studentResourceOff(url), true, url);
   });
   withScope("full", () => assert.equal(studentResourceOff("/api/v1/student/interviews"), false));
+});
+
+test("placement mode switches off the officer Student tools", () => {
+  withScope("placement", () => {
+    for (const url of ["/api/v1/placement/tools/assessments", "/api/v1/placement/tools/events?x=1", "/v1/placement/tools/notices", "/api/v1/placement/tools"])
+      assert.equal(officerToolsOff(url), true, url);
+    for (const url of ["/api/v1/placement/drives", "/api/v1/placement/toolshed", "/api/v1/placement/actions/drive.delete"])
+      assert.equal(officerToolsOff(url), false, url);
+  });
+  withScope("full", () => assert.equal(officerToolsOff("/api/v1/placement/tools/assessments"), false));
 });
 
 test("placement mode never requires skills onboarding and checks only GitHub and LeetCode", async () => {

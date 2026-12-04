@@ -36,3 +36,11 @@ export function studentResourceOff(url) {
   if (match[1] === "skills" && match[2] === "platforms") return !PLACEMENT_PLATFORMS.includes(match[3]);
   return false;
 }
+
+/**
+ * Officer "Student tools" (tests, events and notices for students) serve
+ * features students do not have in placement mode, so they are off too.
+ */
+export function officerToolsOff(url) {
+  return placementOnly() && /^\/(?:api\/)?v1\/placement\/tools(?:[/?]|$)/.test(url);
+}
