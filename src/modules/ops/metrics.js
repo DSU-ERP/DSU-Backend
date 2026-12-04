@@ -3,14 +3,16 @@
 // only a time range; no query text ever comes from the browser.
 
 const API = "dsu_http_request_duration_seconds";
+// The Metrics page's own reads are left out, so watching the API does not change its numbers.
+const SELF = 'route!="/api/v1/admin/metrics"';
 const SVC = "container_label_com_docker_compose_service";
 const DB = 'datname="dsu"';
 const CPU = '100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[2m])))';
 const MEM = "100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)";
 const DISK = '100 * (1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})';
 // "or vector(0)": with no 5xx at all the sum is empty, which means 0%, not "no data".
-const ERR = `(100 * sum(rate(${API}_count{status=~"5.."}[5m])) / clamp_min(sum(rate(${API}_count[5m])), 0.001)) or vector(0)`;
-const P95 = `histogram_quantile(0.95, sum by (le) (rate(${API}_bucket[5m])))`;
+const ERR = `(100 * sum(rate(${API}_count{status=~"5..",${SELF}}[5m])) / clamp_min(sum(rate(${API}_count{${SELF}}[5m])), 0.001)) or vector(0)`;
+const P95 = `histogram_quantile(0.95, sum by (le) (rate(${API}_bucket{${SELF}}[5m])))`;
 const NET = 'device!~"lo|veth.*|br-.*|docker.*"';
 
 /** Headline numbers. warn/bad: thresholds where higher is worse (lowerIsBad flips it). */
@@ -19,7 +21,7 @@ export const STATS = [
   { key: "ram", label: "Server RAM", unit: "percent", query: MEM, warn: 80, bad: 90 },
   { key: "disk", label: "Disk used", unit: "percent", query: DISK, warn: 70, bad: 80 },
   { key: "swap", label: "Swap used", unit: "bytes", query: "node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes", warn: 268435456, bad: 1073741824 },
-  { key: "rps", label: "API requests / s", unit: "rate", query: `sum(rate(${API}_count[2m]))` },
+  { key: "rps", label: "API requests / s", unit: "rate", query: `sum(rate(${API}_count{${SELF}}[2m]))` },
   { key: "errors", label: "API errors (5xx)", unit: "percent", query: ERR, warn: 1, bad: 2 },
   { key: "p95", label: "API p95 latency", unit: "seconds", query: P95, warn: 0.5, bad: 1 },
   { key: "db", label: "DB connections", unit: "count", query: `sum(pg_stat_activity_count{${DB}})`, warn: 60, bad: 80 },
@@ -38,19 +40,19 @@ export const CHARTS = [
     title: "API response time",
     unit: "seconds",
     lines: [
-      [`histogram_quantile(0.50, sum by (le) (rate(${API}_bucket[5m])))`, "p50"],
+      [`histogram_quantile(0.50, sum by (le) (rate(${API}_bucket{${SELF}}[5m])))`, "p50"],
       [P95, "p95"],
-      [`histogram_quantile(0.99, sum by (le) (rate(${API}_bucket[5m])))`, "p99"],
+      [`histogram_quantile(0.99, sum by (le) (rate(${API}_bucket{${SELF}}[5m])))`, "p99"],
     ],
   },
-  { section: "Traffic", key: "routes", title: "Busiest API routes", unit: "rate", lines: [[`topk(6, sum by (route) (rate(${API}_count[5m])))`, "{{route}}"]] },
+  { section: "Traffic", key: "routes", title: "Busiest API routes", unit: "rate", lines: [[`topk(6, sum by (route) (rate(${API}_count{${SELF}}[5m])))`, "{{route}}"]] },
   {
     section: "Traffic",
     key: "failures",
     title: "API errors and rate limits",
     unit: "rate",
     lines: [
-      [`sum by (status) (rate(${API}_count{status=~"5.."}[5m]))`, "HTTP {{status}}"],
+      [`sum by (status) (rate(${API}_count{status=~"5..",${SELF}}[5m]))`, "HTTP {{status}}"],
       ["sum by (limit) (rate(dsu_rate_limited_total[5m]))", "rate-limited ({{limit}})"],
     ],
   },
@@ -178,17 +180,19 @@ export function createMetricsReader({ url, sites = "(erp|api|monitor)[.][^:]+", 
     );
     const charts = await Promise.all(
       CHARTS.map(async ({ lines, ...chart }) => {
-        const series = [];
         let failed = false;
-        for (const [query, template] of lines) {
-          try {
-            const result = await get("/api/v1/query_range", { query: fill(query), start: String(start), end: String(end), step: String(step) });
-            for (const s of result.slice(0, 8))
-              series.push({ name: legend(template, s.metric), points: (s.values || []).map(([t, v]) => [Number(t), num(v)]) });
-          } catch {
-            failed = true;
-          }
-        }
+        const parts = await Promise.all(
+          lines.map(async ([query, template]) => {
+            try {
+              const result = await get("/api/v1/query_range", { query: fill(query), start: String(start), end: String(end), step: String(step) });
+              return result.slice(0, 8).map((s) => ({ name: legend(template, s.metric), points: (s.values || []).map(([t, v]) => [Number(t), num(v)]) }));
+            } catch {
+              failed = true;
+              return [];
+            }
+          }),
+        );
+        const series = parts.flat().slice(0, 8);
         return { ...chart, series, ...(failed ? { error: true } : {}) };
       }),
     );
