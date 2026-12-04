@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CHARTS, RANGES, STATS, createMetricsReader } from "../src/modules/ops/metrics.js";
+import { CHARTS, RANGES, STATS, createMetricsReader, sitesPattern } from "../src/modules/ops/metrics.js";
 
 const answer = (result) => new Response(JSON.stringify({ status: "success", data: { result } }), { status: 200 });
 
@@ -23,7 +23,7 @@ test("the metrics reader sends only the fixed queries and names series from thei
   const sites = snap.charts.find((c) => c.key === "sites");
   assert.equal(sites.series[0].name, "erp.example");
   assert.deepEqual(sites.series[0].points, [[1799996400, 1], [1799996430, null]], "non-numbers become gaps");
-  const known = new Set([...STATS.map((s) => s.query), ...CHARTS.flatMap((c) => c.lines.map(([q]) => q))]);
+  const known = new Set([...STATS.map((s) => s.query), ...CHARTS.flatMap((c) => c.lines.map(([q]) => q.replace("__SITES__", "(erp|api|monitor)[.][^:]+")))]);
   assert.ok(calls.every((u) => u.host === "victoriametrics:8428" && known.has(u.searchParams.get("query"))));
   const range = calls.find((u) => u.pathname === "/api/v1/query_range");
   assert.equal(Number(range.searchParams.get("end")) - Number(range.searchParams.get("start")), RANGES["1h"][0]);
@@ -53,4 +53,10 @@ test("the metrics reader caches for 15 s, keeps going when one query fails and r
   assert.equal(first.stats.find((s) => s.key === "cpu").value, null);
   assert.equal((await reader.snapshot("bogus")).range, "1h");
   assert.equal(createMetricsReader({}).configured, false);
+});
+
+test("the sites chart covers only the ERP's own hostnames", () => {
+  assert.equal(sitesPattern("https://api.89-251-29-98.sslip.io"), "(erp|api|monitor)[.]89-251-29-98[.]sslip[.]io");
+  assert.equal(sitesPattern("https://api.erp.dsu.edu.in"), "(erp|api|monitor)[.]erp[.]dsu[.]edu[.]in");
+  assert.equal(sitesPattern(undefined), "(erp|api|monitor)[.][^:]+");
 });

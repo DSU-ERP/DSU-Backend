@@ -8,7 +8,8 @@ const DB = 'datname="dsu"';
 const CPU = '100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[2m])))';
 const MEM = "100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)";
 const DISK = '100 * (1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})';
-const ERR = `100 * sum(rate(${API}_count{status=~"5.."}[5m])) / clamp_min(sum(rate(${API}_count[5m])), 0.001)`;
+// "or vector(0)": with no 5xx at all the sum is empty, which means 0%, not "no data".
+const ERR = `(100 * sum(rate(${API}_count{status=~"5.."}[5m])) / clamp_min(sum(rate(${API}_count[5m])), 0.001)) or vector(0)`;
 const P95 = `histogram_quantile(0.95, sum by (le) (rate(${API}_bucket[5m])))`;
 const NET = 'device!~"lo|veth.*|br-.*|docker.*"';
 
@@ -17,7 +18,7 @@ export const STATS = [
   { key: "cpu", label: "Server CPU", unit: "percent", query: CPU, warn: 70, bad: 85 },
   { key: "ram", label: "Server RAM", unit: "percent", query: MEM, warn: 80, bad: 90 },
   { key: "disk", label: "Disk used", unit: "percent", query: DISK, warn: 70, bad: 80 },
-  { key: "swap", label: "Swap used", unit: "bytes", query: "node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes", warn: 1, bad: 536870912 },
+  { key: "swap", label: "Swap used", unit: "bytes", query: "node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes", warn: 268435456, bad: 1073741824 },
   { key: "rps", label: "API requests / s", unit: "rate", query: `sum(rate(${API}_count[2m]))` },
   { key: "errors", label: "API errors (5xx)", unit: "percent", query: ERR, warn: 1, bad: 2 },
   { key: "p95", label: "API p95 latency", unit: "seconds", query: P95, warn: 0.5, bad: 1 },
@@ -30,7 +31,7 @@ export const STATS = [
 
 /** Charts, grouped into sections. Each line: [query, legend] where {{label}} is filled from the series. */
 export const CHARTS = [
-  { section: "Traffic", key: "sites", title: "Requests by site", unit: "rate", lines: [['sum by (host) (rate(caddy_http_requests_total{host=~"(erp|api|monitor)[.].+"}[2m]))', "{{host}}"]] },
+  { section: "Traffic", key: "sites", title: "Requests by site", unit: "rate", lines: [['sum by (host) (rate(caddy_http_requests_total{host=~"__SITES__"}[2m]))', "{{host}}"]] },
   {
     section: "Traffic",
     key: "latency",
@@ -138,8 +139,21 @@ const num = (v) => {
  * createMetricsReader({url, fetch}) reads the fixed queries. Results are cached per
  * range for 15 s (the scrape interval), so many open tabs cost one read.
  */
-export function createMetricsReader({ url, fetch: fetchImpl = fetch, now = () => Date.now(), timeoutMs = 8000 } = {}) {
+/**
+ * Caddy host pattern for our own sites, from the API's public URL
+ * (https://api.<domain>). Scanners send other Host headers; those are left out.
+ */
+export function sitesPattern(apiUrl) {
+  try {
+    const host = new URL(apiUrl).hostname.replace(/^api[.]/, "");
+    if (/^[a-z0-9.-]+$/i.test(host) && host.includes(".")) return `(erp|api|monitor)[.]${host.replace(/[.]/g, "[.]")}`;
+  } catch {}
+  return "(erp|api|monitor)[.][^:]+";
+}
+
+export function createMetricsReader({ url, sites = "(erp|api|monitor)[.][^:]+", fetch: fetchImpl = fetch, now = () => Date.now(), timeoutMs = 8000 } = {}) {
   const base = String(url || "").replace(/\/+$/, "");
+  const fill = (query) => query.replace("__SITES__", sites);
   const cache = new Map();
   const get = async (path, params) => {
     const response = await fetchImpl(`${base}${path}?${new URLSearchParams(params)}`, { signal: AbortSignal.timeout(timeoutMs) });
@@ -168,7 +182,7 @@ export function createMetricsReader({ url, fetch: fetchImpl = fetch, now = () =>
         let failed = false;
         for (const [query, template] of lines) {
           try {
-            const result = await get("/api/v1/query_range", { query, start: String(start), end: String(end), step: String(step) });
+            const result = await get("/api/v1/query_range", { query: fill(query), start: String(start), end: String(end), step: String(step) });
             for (const s of result.slice(0, 8))
               series.push({ name: legend(template, s.metric), points: (s.values || []).map(([t, v]) => [Number(t), num(v)]) });
           } catch {
