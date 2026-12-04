@@ -6,6 +6,7 @@ import { sqlCall } from "../company/routes.js";
 import { WORKFLOWS } from "./workflows.js";
 import { safeMeta, WORKFLOW_VERSIONS } from "./tracer.js";
 import { httpError } from "../../platform/http/errors.js";
+import { RANGES, createMetricsReader } from "./metrics.js";
 
 const iso = z.iso.datetime({ offset: true });
 const stepSchema = z
@@ -25,8 +26,20 @@ const stepSchema = z
   })
   .strict();
 
-export function registerOpsRoutes(api, { pool }) {
+export function registerOpsRoutes(api, { pool, metrics = createMetricsReader() }) {
   const call = (req, sql, values) => sqlCall(pool, req.actor.id, sql, values);
+
+  // Server, API, container and database metrics for the admin Metrics page.
+  api.get("/admin/metrics", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (req) => {
+    await call(req, "SELECT ops.assert_admin() AS result");
+    const { range } = z.object({ range: z.enum(Object.keys(RANGES)).default("1h") }).strict().parse(req.query);
+    if (!metrics.configured) throw httpError(503, "METRICS_NOT_CONFIGURED", "Metrics are not set up on this server.");
+    try {
+      return { data: await metrics.snapshot(range) };
+    } catch {
+      throw httpError(503, "METRICS_UNAVAILABLE", "The metrics store is not answering right now.");
+    }
+  });
 
   api.get("/admin/session", async (req) => {
     await call(req, "SELECT ops.assert_admin() AS result");

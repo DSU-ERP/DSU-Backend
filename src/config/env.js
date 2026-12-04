@@ -83,6 +83,8 @@ const schema = z
     // Server-side only: private Storage uploads and short-lived signed links
     // for company JD PDFs and student resumes. File features stay off without it.
     SUPABASE_SERVICE_ROLE_KEY: blank(z.string().min(20).max(2000).optional()),
+    // Admin portal Metrics page: the private VictoriaMetrics URL. Off without it.
+    METRICS_URL: blank(z.string().url().optional()),
     SYNC_WORKER: blank(z.enum(["on", "off"]).default("on")),
     SYNC_WORKER_CONCURRENCY: blank(z.coerce.number().int().min(1).max(4).default(2)),
     SYNC_INTERVAL_HOURS: blank(z.coerce.number().int().min(1).max(168).default(24)),

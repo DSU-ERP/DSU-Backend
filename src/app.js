@@ -28,6 +28,7 @@ import { createStorage } from "./modules/files/storage.js";
 import { registerNotificationRoutes } from "./modules/notifications/routes.js";
 import { registerCompanyFriday } from "./modules/company/friday.js";
 import { registerOpsRoutes } from "./modules/ops/routes.js";
+import { createMetricsReader } from "./modules/ops/metrics.js";
 export { httpError, sameSecret, authVerifier };
 export async function buildApp({
   pool,
@@ -41,6 +42,8 @@ export async function buildApp({
   integrations,
   // Private file storage (Supabase Storage). Tests inject a fake.
   storage = createStorage(env),
+  // Admin Metrics page reader. Tests inject a fake.
+  metricsReader = createMetricsReader({ url: env.METRICS_URL }),
 }) {
   if (!env.SERVICE_TOKEN || env.SERVICE_TOKEN.length < 32)
     throw new Error("SERVICE_TOKEN must contain at least 32 characters");
@@ -278,7 +281,7 @@ export async function buildApp({
     registerCompanyOfficerRoutes(api, { pool });
     registerNotificationRoutes(api, { pool });
     registerCompanyFriday(api, { pool, generate });
-    registerOpsRoutes(api, { pool });
+    registerOpsRoutes(api, { pool, metrics: metricsReader });
     registerCompetencyRoutes(api, { pool, env, generate });
   };
   await app.register(registerRoutes, {
