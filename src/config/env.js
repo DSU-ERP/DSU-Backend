@@ -85,6 +85,10 @@ const schema = z
     SUPABASE_SERVICE_ROLE_KEY: blank(z.string().min(20).max(2000).optional()),
     // Admin portal Metrics page: the private VictoriaMetrics URL. Off without it.
     METRICS_URL: blank(z.string().url().optional()),
+    // Placement-Officer News: daily AI web-search report (OpenRouter web plugin).
+    NEWS_SCHEDULER: blank(z.enum(["on", "off"]).default("on")),
+    NEWS_DAILY_HOUR: blank(z.coerce.number().int().min(0).max(23).default(7)),
+    NEWS_AI_MODEL: blank(z.string().optional()),
     SYNC_WORKER: blank(z.enum(["on", "off"]).default("on")),
     SYNC_WORKER_CONCURRENCY: blank(z.coerce.number().int().min(1).max(4).default(2)),
     SYNC_INTERVAL_HOURS: blank(z.coerce.number().int().min(1).max(168).default(24)),

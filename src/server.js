@@ -4,7 +4,8 @@ import { readEnv } from "./config/env.js";
 import { schemaStatus } from "./platform/database/readiness.js";
 import Redis from "ioredis";
 import { createSyncWorker } from "./modules/intelligence/worker.js";
-let pool, workerPool, redis, app, worker;
+import { createNewsScheduler } from "./modules/news/scheduler.js";
+let pool, workerPool, redis, app, worker, news;
 try {
   const env = readEnv();
   pool = createPool(env.DATABASE_URL, env);
@@ -62,6 +63,7 @@ try {
     deadline.unref();
     try {
       // Let in-flight sync jobs finish (bounded) before the pool closes.
+      await news?.stop();
       await worker?.stop();
       await workerPool?.end();
       await app.close();
@@ -73,6 +75,11 @@ try {
   process.once("SIGTERM", () => void shutdown());
   process.once("SIGINT", () => void shutdown());
   await app.listen({ port: env.PORT, host: env.HOST });
+  // Placement-Officer News: one AI report each IST morning. Off with NEWS_SCHEDULER=off.
+  if (env.NEWS_SCHEDULER !== "off" && env.NODE_ENV !== "test" && env.OPENROUTER_API_KEY) {
+    news = createNewsScheduler({ pool, env });
+    news.start();
+  }
   // Platform sync worker (GitHub, Hugging Face). Off with SYNC_WORKER=off.
   if (env.SYNC_WORKER !== "off" && env.NODE_ENV !== "test") {
     // The worker gets its own small pool so sync bursts and ranking batches

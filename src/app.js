@@ -16,6 +16,7 @@ import { forgetStudentContext, clearStudentContexts } from './modules/students/c
 import {registerRegistrationRoutes} from './modules/students/registration.js';
 import { registerCampusRoutes } from "./modules/campus/routes.js";
 import { registerPortalRoutes } from "./modules/portal/routes.js";
+import { registerNewsRoutes } from "./modules/news/routes.js";
 import { registerStudentRoutes } from "./modules/students/routes.js";
 import { registerDriveIntakeRoutes } from "./modules/portal/drive-intake.js";
 import { createResearch } from "./modules/research/index.js";
@@ -44,6 +45,8 @@ export async function buildApp({
   storage = createStorage(env),
   // Admin Metrics page reader. Tests inject a fake.
   metricsReader = createMetricsReader({ url: env.METRICS_URL, sites: sitesPattern(env.SUPABASE_URL) }),
+  // Placement-Officer News calls OpenRouter with this fetch. Tests inject a fake.
+  newsRequest = fetch,
 }) {
   if (!env.SERVICE_TOKEN || env.SERVICE_TOKEN.length < 32)
     throw new Error("SERVICE_TOKEN must contain at least 32 characters");
@@ -272,6 +275,7 @@ export async function buildApp({
     registerRegistrationRoutes(api, {pool});
     registerCampusRoutes(api, { pool });
     registerPortalRoutes(api, { pool });
+    registerNewsRoutes(api, { pool, env, request: newsRequest });
     registerStudentRoutes(api, { pool, generate, env, research, storage });
     registerDriveIntakeRoutes(api, { pool });
     registerOfficerTools(api, { pool, env, generate });

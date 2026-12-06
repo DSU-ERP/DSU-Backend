@@ -1,0 +1,109 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { buildApp } from "../src/app.js";
+import { testDatabase } from "./helpers/database.js";
+import { allowedLinks, cleanItems, generateNewsReport, normalizeUrl } from "../src/modules/news/generator.js";
+import { startDaily } from "../src/modules/news/service.js";
+
+const item = (over = {}) => ({
+  title: "Smart India Hackathon", organizer: "AICTE", category: "hackathon", location: "India", mode: "hybrid",
+  deadline: "2099-01-31", eligibility: "B.Tech students", summary: "National hackathon.", url: "https://sih.gov.in/apply", ...over,
+});
+const annotations = [
+  { type: "url_citation", url_citation: { url: "https://sih.gov.in/apply", title: "SIH", content: "Register at https://sih.gov.in/apply. Also see https://example.org/contest." } },
+];
+
+/** Fake OpenRouter: answers each search with the given items and citations. */
+function fakeOpenRouter(items = [item()], { status = 200, calls = [] } = {}) {
+  return async (url, init) => {
+    calls.push(JSON.parse(init.body));
+    if (status !== 200) return new Response("{}", { status });
+    return Response.json({
+      choices: [{ message: { content: JSON.stringify({ items }), annotations } }],
+      usage: { cost: 0.004 },
+    });
+  };
+}
+
+test("links: only pages the search returned, or links printed inside them", () => {
+  const { allowed, sources } = allowedLinks(annotations);
+  assert.ok(allowed.has("https://sih.gov.in/apply"));
+  assert.ok(allowed.has("https://example.org/contest"));
+  assert.deepEqual(sources, [{ url: "https://sih.gov.in/apply", title: "SIH" }]);
+  assert.equal(normalizeUrl("javascript:alert(1)"), null);
+  assert.equal(normalizeUrl("https://user:pw@x.com/"), null);
+  const kept = cleanItems([
+    item(),
+    item({ url: "https://made-up.example/job" }),
+    item({ url: "https://example.org/contest#top", title: "<b>Contest</b>" }),
+    item({ deadline: "2020-01-01", url: "https://sih.gov.in/apply" }),
+    item({ deadline: "soon", category: "nonsense" }),
+  ], allowed, "2026-12-06");
+  assert.deepEqual(kept.map((i) => i.url), ["https://sih.gov.in/apply", "https://example.org/contest", "https://sih.gov.in/apply"]);
+  assert.equal(kept[1].title, "Contest");
+  assert.equal(kept[2].deadline, null);
+  assert.equal(kept[2].category, "other");
+});
+
+test("report: merges searches, removes duplicates, survives one failed search", async () => {
+  const calls = [];
+  const report = await generateNewsReport({ env: { OPENROUTER_API_KEY: "k" }, request: fakeOpenRouter([item()], { calls }) });
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every((c) => c.plugins[0].id === "web"));
+  assert.equal(report.items.length, 1);
+  assert.match(report.summary, /1 open opportunity: 1 hackathons/);
+  assert.equal(report.cost.toFixed(3), "0.012");
+  let n = 0;
+  const flaky = async (...args) => (n++ === 0 ? new Response("{}", { status: 500 }) : fakeOpenRouter()(...args));
+  const partial = await generateNewsReport({ env: { OPENROUTER_API_KEY: "k" }, request: flaky });
+  assert.match(partial.summary, /1 of 3 searches failed/);
+  await assert.rejects(generateNewsReport({ env: { OPENROUTER_API_KEY: "k" }, request: fakeOpenRouter([], { status: 401 }) }), /HTTP 401/);
+});
+
+test("News: Placement-Officer only, refresh cooldown, one daily report", { timeout: 120000 }, async (t) => {
+  const { db, pool } = await testDatabase();
+  const full = randomUUID(), standard = randomUUID(), student = randomUUID();
+  await db.query("INSERT INTO auth.users(id) VALUES($1),($2),($3)", [full, standard, student]);
+  await db.query("INSERT INTO placement.officers(user_id) VALUES($1)", [full]);
+  await db.query("INSERT INTO placement.officers(user_id,access) VALUES($1,'standard')", [standard]);
+  const calls = [];
+  const app = await buildApp({
+    pool, logger: false,
+    env: { SERVICE_TOKEN: "x".repeat(32), RATE_LIMIT_USER_MAX: 1000, OPENROUTER_API_KEY: "test-key" },
+    verify: async (token) => ({ id: { full, standard, student }[token] }),
+    newsRequest: fakeOpenRouter([item()], { calls }),
+  });
+  t.after(() => app.close());
+  const call = (method, url, who) => app.inject({ method, url: `/api/v1/${url}`, headers: { authorization: `Bearer ${who}` } });
+
+  for (const who of ["standard", "student"]) {
+    assert.equal((await call("GET", "placement/news", who)).statusCode, 403, who);
+    assert.equal((await call("POST", "placement/news/refresh", who)).statusCode, 403, who);
+  }
+  const empty = (await call("GET", "placement/news", "full")).json().data;
+  assert.deepEqual([empty.report, empty.running, empty.configured], [null, null, true]);
+
+  const first = await call("POST", "placement/news/refresh", "full");
+  assert.equal(first.statusCode, 202);
+  assert.equal(first.json().data.started, true);
+  // Wait for the background run to finish.
+  for (let i = 0; i < 50 && (await call("GET", "placement/news", "full")).json().data.running; i++) await new Promise((r) => setTimeout(r, 50));
+  const state = (await call("GET", "placement/news", "full")).json().data;
+  assert.equal(state.report.items[0].url, "https://sih.gov.in/apply");
+  assert.equal(state.report.kind, "manual");
+  assert.equal(calls.length, 3);
+
+  // A second click inside the cooldown reuses the fresh report.
+  const again = (await call("POST", "placement/news/refresh", "full")).json().data;
+  assert.equal(again.started, false);
+  assert.equal(calls.length, 3);
+
+  // Two instances racing for the daily report: only one runs it.
+  const deps = { env: { OPENROUTER_API_KEY: "k" }, request: fakeOpenRouter() };
+  const [a, b] = await Promise.all([startDaily(pool, deps), startDaily(pool, deps)]);
+  assert.equal([a, b].filter(Boolean).length, 1);
+  await (a || b).done;
+  const daily = await db.query("SELECT count(*)::int n FROM placement.news_reports WHERE kind='daily' AND status='ready'");
+  assert.equal(daily.rows[0].n, 1);
+});

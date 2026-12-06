@@ -2,6 +2,8 @@
 // work for the restricted runtime role even before it is granted schema usage.
 // When a new migration adds something the API depends on, add it here.
 const required = [
+  ["table", "placement", "news_reports", null],
+  ["function", "placement", "officer_access", null],
   ["function", "student", "clear_platform_data", null],
   ["table", "student", "profiles", null],
   ["table", "student", "registration_drafts", null],
