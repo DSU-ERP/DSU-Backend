@@ -128,7 +128,7 @@ test("student skills routes and the sync worker", { timeout: 300000 }, async (t)
   await t.test("onboarding is required before the dashboard", async () => {
     const session = (await call("GET", "/session")).json().data;
     assert.deepEqual(session, { role: "student", home: "/student/onboarding", onboardingRequired: true });
-    assert.deepEqual((await call("GET", "/session", "officer")).json().data, { role: "placement_officer", home: "/placement", onboardingRequired: false });
+    assert.deepEqual((await call("GET", "/session", "officer")).json().data, { role: "placement_officer", home: "/placement", onboardingRequired: false, officerAccess: "full" });
     assert.deepEqual((await call("GET", "/session", "outsider")).json().data, { role: null, home: "/onboarding", onboardingRequired: false });
     const dashboard = await call("GET", "/student/dashboard");
     assert.equal(dashboard.statusCode, 403);
