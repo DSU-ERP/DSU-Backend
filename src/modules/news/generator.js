@@ -45,7 +45,7 @@ const SCHEMA = {
           category: { type: "string", enum: CATEGORIES },
           location: nullableString(120),
           mode: { type: "string", enum: MODES },
-          deadline: { ...nullableString(10), description: "Application or registration deadline as YYYY-MM-DD, or null when the page does not say." },
+          deadline: { ...nullableString(30), description: "Application or registration deadline as YYYY-MM-DD, or null when the page does not say." },
           eligibility: nullableString(200),
           summary: { type: "string", maxLength: 400 },
           url: { type: "string", maxLength: 500, description: "Exact link copied from the search results." },
@@ -99,7 +99,8 @@ export function cleanItems(raw, allowed, today) {
     if (!url || !allowed.has(url)) continue;
     const title = plainText(item.title, 200);
     if (!title) continue;
-    const deadline = /^\d{4}-\d{2}-\d{2}$/.test(item.deadline || "") ? item.deadline : null;
+    // Keep the date part; models sometimes add a time ("2026-12-06T23:59+05:30").
+    const deadline = /^\d{4}-\d{2}-\d{2}(?:$|[T ])/.test(item.deadline || "") ? item.deadline.slice(0, 10) : null;
     if (deadline && deadline < today) continue;
     out.push({
       title,
@@ -128,7 +129,9 @@ async function searchOnce(search, { env, request, today }) {
   const body = {
     model,
     plugins: [{ id: "web", max_results: search.max_results }],
-    ...(model.startsWith("deepseek/deepseek-v4") ? { reasoning: { effort: "low", exclude: true } } : {}),
+    // Reasoning models otherwise spend the whole output budget thinking and
+    // return no content (seen with DeepSeek V4 even at effort "low").
+    reasoning: { enabled: false },
     temperature: 0.2,
     max_tokens: 6000,
     messages: [

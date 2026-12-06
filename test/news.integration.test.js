@@ -39,8 +39,10 @@ test("links: only pages the search returned, or links printed inside them", () =
     item({ url: "https://example.org/contest#top", title: "<b>Contest</b>" }),
     item({ deadline: "2020-01-01", url: "https://sih.gov.in/apply" }),
     item({ deadline: "soon", category: "nonsense" }),
+    item({ deadline: "2099-03-01T23:59:00+05:30" }),
   ], allowed, "2026-12-06");
-  assert.deepEqual(kept.map((i) => i.url), ["https://sih.gov.in/apply", "https://example.org/contest", "https://sih.gov.in/apply"]);
+  assert.equal(kept[3].deadline, "2099-03-01");
+  assert.deepEqual(kept.map((i) => i.url), ["https://sih.gov.in/apply", "https://example.org/contest", "https://sih.gov.in/apply", "https://sih.gov.in/apply"]);
   assert.equal(kept[1].title, "Contest");
   assert.equal(kept[2].deadline, null);
   assert.equal(kept[2].category, "other");
