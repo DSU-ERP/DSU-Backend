@@ -24,7 +24,12 @@ export function resolveSession(pool, actor) {
     const role=rows[0].officer ? 'placement_officer' : rows[0].student ? 'student' : rows[0].company ? 'company' : rows[0].admin ? 'admin' : null;
     const required=role==='student' && await onboardingRequired(client,rows[0].student);
     const home=role==='placement_officer'?'/placement':role==='student'?(required?'/student/onboarding':'/student'):role==='company'?'/company':role==='admin'?'/admin':rows[0].assigned?'/access':'/onboarding';
-    return {role,home,onboardingRequired:required};
+    // Officers: 'full' is the Placement-Officer workspace, 'standard' the Placement
+    // workspace without Insights (migration 202612060001). The API enforces it.
+    const officerAccess=role==='placement_officer'
+      ? (await client.query('SELECT placement.officer_access() AS access')).rows[0]?.access ?? 'full'
+      : undefined;
+    return {role,home,onboardingRequired:required,...(officerAccess?{officerAccess}:{})};
   }));
 }
 

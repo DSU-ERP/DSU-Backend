@@ -59,7 +59,7 @@ test(
       });
     assert.equal((await app.inject('/api/v1/session')).statusCode,401);
     assert.deepEqual((await get('/session')).json().data,{role:'student',home:'/student',onboardingRequired:false});
-    assert.deepEqual((await get('/session?portal=student','officer')).json().data,{role:'placement_officer',home:'/placement',onboardingRequired:false});
+    assert.deepEqual((await get('/session?portal=student','officer')).json().data,{role:'placement_officer',home:'/placement',onboardingRequired:false,officerAccess:'full'});
     assert.deepEqual((await get('/session?portal=placement-officer')).json().data,{role:'student',home:'/student',onboardingRequired:false});
     assert.deepEqual((await get('/session','admin')).json().data,{role:null,home:'/access',onboardingRequired:false});
     assert.deepEqual((await get('/session','outsider')).json().data,{role:null,home:'/onboarding',onboardingRequired:false});

@@ -6,6 +6,7 @@ import { withActor } from "../../integrations/supabase/db.js";
 import { runStudent } from "../students/context.js";
 import { getAuthorizedStudentProfile, getMyStudentProfile, officerRead } from "./profile-service.js";
 import { generateSummary, updateSummary } from "./summary.js";
+import { assertInsightsAccess, isInsightsRead } from "../portal/insights-access.js";
 
 const opt = (max) => z.string().trim().max(max).optional();
 const batch = z.string().regex(/^20[0-9]{2}$/).optional();
@@ -76,7 +77,10 @@ export function registerProfileRoutes(api, { pool, env = {}, generate } = {}) {
 
   api.get("/placement/overview/charts", async (req) => {
     const q = compact(cohortQuery.extend({ search: opt(100) }).parse(req.query));
-    return officer(req, (client) => officerRead(client, "overview_charts", q));
+    return officer(req, async (client) => {
+      if (isInsightsRead("overview_charts", q)) await assertInsightsAccess(client);
+      return officerRead(client, "overview_charts", q);
+    });
   });
 
   api.get("/placement/students/lookup", async (req) => {

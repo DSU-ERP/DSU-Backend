@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { withActor } from "../../integrations/supabase/db.js";
 import { databaseError, httpError } from "../../platform/http/errors.js";
+import { assertInsightsAccess, isInsightsRead } from "./insights-access.js";
 const filters = z.record(z.string().max(40), z.string().max(500));
 export function registerPortalRoutes(api, { pool }) {
   api.post("/placement/friday/rename", { bodyLimit: 2000 }, async (req) => {
@@ -64,6 +65,7 @@ export function registerPortalRoutes(api, { pool }) {
       .parse(req.params.resource);
     const query = filters.parse(req.query);
     return withActor(pool, req.actor.id, async (client) => {
+      if (isInsightsRead(resource, query)) await assertInsightsAccess(client);
       try {
         const { rows } = await client.query(
           "SELECT public.dsu_placement_read($1,$2::jsonb) AS result",
