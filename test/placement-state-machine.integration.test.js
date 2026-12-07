@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { buildApp } from "../src/app.js";
 import { testDatabase } from "./helpers/database.js";
 import { completeOnboarding } from "./helpers/onboarding.js";
+import { driveRecord, highestRank, opportunityEligibility } from "../src/modules/students/opportunities.js";
 
 // One officer, two signed-in students (a, b) and a few more students without
 // accounts, all in batch 2027 and eligible for the drives created here.
@@ -295,4 +296,41 @@ test("officers and students withdraw under one rule", { timeout: 180000 }, async
   // The rule is one SQL definition, shared by both paths.
   const rule = (await db.query("SELECT r.status,placement.withdrawable(r) ok FROM placement.registrations r ORDER BY r.status")).rows;
   assert.deepEqual(rule.filter((r) => r.ok).map((r) => r.status), []);
+});
+
+test("the student view and SQL apply the same upward-only package rule", { timeout: 180000 }, async (t) => {
+  const { db, students, drive, register, offer } = await setup(t);
+  const packages = [0, 2.5, 5, 5.01, 7.5, 10, 10.01, 12, 15, 15.01, 50];
+  // One student per offer package, plus one with no offer and one with only an internship offer.
+  const holders = [];
+  for (const [i, pkg] of packages.entries()) {
+    const id = randomUUID();
+    await db.query("INSERT INTO erp.students(id,enrollment_no,full_name,source_batch,source_hash,department_short_name) VALUES($1,$2,$2,'2027','h','CSE')", [id, `OFFER-${i}`]);
+    await db.query("INSERT INTO erp.academics(student_id,cgpa,current_backlog,attendance) VALUES($1,8.5,0,90)", [id]);
+    const past = await drive({ title: `Past ${pkg}`, pkg, status: "completed" });
+    await offer((await register(past.id, id, "placed")).id, pkg, i % 2 ? "accepted" : "offered");
+    holders.push(id);
+  }
+  const intern = await drive({ title: "Internship", pkg: 50, status: "completed", type: "internship" });
+  await offer((await register(intern.id, students[1], "placed")).id, 50);
+  holders.push(students[0], students[1]);
+  const official = { cgpa: "8.50", current_backlog: 0, attendance: "90", department_short_name: "CSE" };
+  const upward = "A new placement must be in a higher package category than your active offer.";
+  let compared = 0;
+  for (const pkg of packages) {
+    const next = await drive({ title: `Next ${pkg}`, pkg });
+    const sql = new Map((await db.query("SELECT student_id,reason FROM placement.candidates($1)", [next.id])).rows.map((r) => [r.student_id, r.reason]));
+    const record = await driveRecord(db, next.id);
+    for (const id of holders) {
+      const blockedInSql = sql.get(id) === "Upward-only placement rule";
+      const blockedInJs = opportunityEligibility(official, record, await highestRank(db, id)).gaps.includes(upward);
+      assert.equal(blockedInJs, blockedInSql, `student ${id} on a ${pkg} LPA drive`);
+      compared++;
+    }
+    assert.equal(sql.get(students[0]), null, "no offer: never blocked");
+    assert.equal(sql.get(students[1]), null, "an internship offer never blocks");
+  }
+  assert.equal(compared, packages.length * holders.length);
+  // The student view has no thresholds of its own: it needs the SQL rank of the drive.
+  assert.throws(() => opportunityEligibility(official, { min_cgpa: "0", max_backlogs: 0, branches: [], package_lpa: "8", published: true, status: "upcoming" }, 0), /package_rank/);
 });

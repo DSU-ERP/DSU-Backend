@@ -4,7 +4,7 @@ import { opportunityEligibility } from "../src/modules/students/opportunities.js
 
 const student = { cgpa: "8.10", current_backlog: 0, department_short_name: "CSE" };
 const drive = {
-  min_cgpa: "7.00", max_backlogs: 0, branches: [], package_lpa: "6",
+  min_cgpa: "7.00", max_backlogs: 0, branches: [], package_lpa: "6", package_rank: 2,
   published: true, status: "upcoming",
 };
 

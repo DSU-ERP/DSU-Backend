@@ -68,7 +68,7 @@ test("publishing a drive notifies only students who meet every criterion", { tim
 
   // Student-side eligibility explains the attendance rule.
   const gaps = opportunityEligibility({ cgpa: "9.00", current_backlog: 0, attendance: "60", department_short_name: "CSE" },
-    { min_cgpa: "8", max_backlogs: 0, min_attendance: "75", branches: [], package_lpa: "8", published: true, status: "upcoming", registration_deadline: null }, 0, "2026-10-19").gaps;
+    { min_cgpa: "8", max_backlogs: 0, min_attendance: "75", branches: [], package_lpa: "8", package_rank: 2, published: true, status: "upcoming", registration_deadline: null }, 0, "2026-10-19").gaps;
   assert.deepEqual(gaps, ["Requires attendance of 75% or above."]);
 });
 

@@ -2,14 +2,6 @@ import { z } from "zod";
 import { runStudent, activity } from "./context.js";
 import { compareDecimal, validCgpa } from "../analytics/categoryRules.js";
 import { databaseError, httpError } from "../../platform/http/errors.js";
-const rank = (value) =>
-  Number(value) <= 5
-    ? 1
-    : Number(value) <= 10
-      ? 2
-      : Number(value) <= 15
-        ? 3
-        : 4;
 // SQL dates are selected as YYYY-MM-DD text. A Date object (other drivers)
 // is read in campus time so the comparison never uses "Sat Oct 10 ..." text.
 const dateText = (value) =>
@@ -52,7 +44,12 @@ export function opportunityEligibility(
     !drive.branches.includes(student.department_short_name)
   )
     gaps.push("Your branch is outside this drive’s permitted branches.");
-  if (highestRank >= rank(drive.package_lpa))
+  // Upward-only rule, as placement.candidates applies it: the drive's package
+  // category (placement.package_rank, selected with the drive) must be above the
+  // student's highest active offer. A missing rank is never eligible, like SQL NULL.
+  if (drive.package_rank === undefined)
+    throw new TypeError("drive.package_rank is required: select placement.package_rank(d.package_lpa) with the drive.");
+  if (!(highestRank < (drive.package_rank ?? NaN)))
     gaps.push(
       "A new placement must be in a higher package category than your active offer.",
     );
@@ -68,11 +65,12 @@ export function opportunityEligibility(
   };
 }
 // Internship offers never block later drives (upward-only rule ignores them).
+// Package categories come from placement.package_rank, the SQL rule's own thresholds.
 export async function highestRank(client, studentId) {
   return Number(
     (
       await client.query(
-        "SELECT coalesce(max(CASE WHEN o.package_lpa<=5 THEN 1 WHEN o.package_lpa<=10 THEN 2 WHEN o.package_lpa<=15 THEN 3 ELSE 4 END),0) rank FROM placement.offers o JOIN placement.registrations r ON r.id=o.registration_id JOIN placement.drives d ON d.id=r.drive_id WHERE r.student_id=$1 AND o.status IN ('offered','accepted') AND d.employment_type IS DISTINCT FROM 'internship'",
+        "SELECT coalesce(max(placement.package_rank(o.package_lpa)),0) rank FROM placement.offers o JOIN placement.registrations r ON r.id=o.registration_id JOIN placement.drives d ON d.id=r.drive_id WHERE r.student_id=$1 AND o.status IN ('offered','accepted') AND d.employment_type IS DISTINCT FROM 'internship'",
         [studentId],
       )
     ).rows[0].rank,
@@ -81,6 +79,7 @@ export async function highestRank(client, studentId) {
 // Company profile and JD file shown with every drive a student can see.
 const DRIVE_COLUMNS =
   "d.*,d.drive_date::text AS drive_date,d.registration_deadline::text AS registration_deadline,d.joining_date::text AS joining_date," +
+  "placement.package_rank(d.package_lpa) AS package_rank," +
   "c.name company,c.industry company_industry,c.website company_website,c.about company_about,c.headquarters company_headquarters," +
   "(SELECT jsonb_build_object('id',f.id,'filename',f.filename,'size',f.size) FROM files.objects f WHERE f.id=d.jd_file_id) jd_file";
 export async function driveRecord(client, id) {

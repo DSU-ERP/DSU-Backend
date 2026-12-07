@@ -183,7 +183,7 @@ test("company portal: invites, isolation, review, audience, consent and results"
     assert.ok(reg.shared_fields.includes("resume") && reg.shared_fields.includes("phone"));
     // A hand-picked student below the rule's CGPA is eligible on both sides.
     const official = { cgpa: "6.90", current_backlog: 0, attendance: "90", department_short_name: "CSE" };
-    const drive = (await db.query("SELECT * FROM placement.drives WHERE id=$1", [driveA])).rows[0];
+    const drive = (await db.query("SELECT *,placement.package_rank(package_lpa) AS package_rank FROM placement.drives WHERE id=$1", [driveA])).rows[0];
     assert.equal(opportunityEligibility(official, { ...drive, registration_deadline: null }, 0).eligible, true);
     const sql = await ctx.pool.connect();
     await sql.query("BEGIN");
