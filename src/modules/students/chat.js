@@ -367,7 +367,11 @@ export function studentChatGraph({ pool, generate, research, env = {} }) {
             program: official.course_name,
             department: official.department_name,
             ...(ACADEMIC_DATA_REQUEST.test(input.message)
-              ? { cgpa: official.cgpa }
+              ? {
+                  cgpa: official.cgpa,
+                  currentBacklogs: official.current_backlog ?? null,
+                  totalBacklogs: official.total_backlog ?? null,
+                }
               : {}),
           },
           profile: {

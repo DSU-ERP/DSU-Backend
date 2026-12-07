@@ -4,7 +4,7 @@ import { httpError } from "../../platform/http/errors.js";
 import { ttlCache, identityCacheMs } from "../../platform/cache/ttl.js";
 
 const CONTEXT_SQL = (actor) => `SELECT s.id,s.enrollment_no,s.full_name,s.course_name,s.department_name,s.department_short_name,
-    s.current_semester,s.source_batch,a.cgpa::text,a.attendance::text,a.current_backlog,a.sgpa::text
+    s.current_semester,s.source_batch,a.cgpa::text,a.attendance::text,a.current_backlog,a.total_backlog,a.sgpa::text
     FROM erp.memberships m JOIN erp.students s ON s.id=m.student_id LEFT JOIN erp.academics a ON a.student_id=s.id
     WHERE m.user_id=${actor} AND m.role='student'`;
 
