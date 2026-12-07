@@ -1,0 +1,91 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { buildApp } from "../src/app.js";
+import { testDatabase } from "./helpers/database.js";
+
+// One officer, two signed-in students (a, b) and a few more students without
+// accounts, all in batch 2027 and eligible for the drives created here.
+async function setup(t) {
+  const { db, pool } = await testDatabase();
+  const officer = randomUUID(), userA = randomUUID(), userB = randomUUID();
+  const students = Array.from({ length: 6 }, () => randomUUID());
+  await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,'o@x.invalid',now()),($2,'a@x.invalid',now()),($3,'b@x.invalid',now())", [officer, userA, userB]);
+  await db.query("INSERT INTO placement.officers(user_id) VALUES($1)", [officer]);
+  for (const [i, id] of students.entries()) {
+    await db.query("INSERT INTO erp.students(id,enrollment_no,full_name,source_batch,source_hash,department_short_name) VALUES($1,$2,$2,'2027','h','CSE')", [id, `USN-${i}`]);
+    await db.query("INSERT INTO erp.academics(student_id,cgpa,current_backlog,attendance) VALUES($1,8.5,0,90)", [id]);
+  }
+  await db.query("INSERT INTO erp.memberships(user_id,role,student_id) VALUES($1,'student',$2),($3,'student',$4)", [userA, students[0], userB, students[1]]);
+  const app = await buildApp({ pool, logger: false, env: { SERVICE_TOKEN: "x".repeat(32), RATE_LIMIT_USER_MAX: 1000 },
+    verify: async (token) => ({ id: { officer, a: userA, b: userB }[token] }) });
+  t.after(async () => { await app.close(); });
+  const act = async (action, payload, expected = 200) => {
+    const response = await app.inject({ method: "POST", url: "/api/v1/placement/actions/" + action, headers: { authorization: "Bearer officer" }, payload: { payload, requestId: randomUUID() } });
+    assert.equal(response.statusCode, expected, `${action}: ${response.body}`);
+    return response.json();
+  };
+  const call = (method, path, who, payload) =>
+    app.inject({ method, url: "/api/v1" + path, headers: { authorization: "Bearer " + who }, ...(payload ? { payload } : {}) });
+  const company = (await db.query("INSERT INTO placement.companies(name) VALUES('Acme') RETURNING id")).rows[0].id;
+  const drive = async ({ title = "Drive", pkg = 8, status = "upcoming", rounds = ["Aptitude", "Interview"], type = "full-time" } = {}) =>
+    (await db.query(
+      `INSERT INTO placement.drives(company_id,title,package_lpa,academic_year,batch,rounds,status,employment_type,published)
+       VALUES($1,$2,$3,'2026-27','2027',$4,$5,$6,true) RETURNING *`,
+      [company, title, pkg, rounds, status, type],
+    )).rows[0];
+  const register = async (driveId, studentId, status = "registered") =>
+    (await db.query("INSERT INTO placement.registrations(drive_id,student_id,status,consent_at) VALUES($1,$2,$3,now()) RETURNING *", [driveId, studentId, status])).rows[0];
+  const offer = async (registrationId, pkg = 8, status = "offered") => {
+    await db.query("ALTER TABLE placement.offers DISABLE TRIGGER offer_notice");
+    const row = (await db.query("INSERT INTO placement.offers(registration_id,package_lpa,status) VALUES($1,$2,$3) RETURNING *", [registrationId, pkg, status])).rows[0];
+    await db.query("ALTER TABLE placement.offers ENABLE TRIGGER offer_notice");
+    return row;
+  };
+  const statusOf = async (registrationId) =>
+    (await db.query("SELECT status FROM placement.registrations WHERE id=$1", [registrationId])).rows[0].status;
+  return { db, app, act, call, officer, students, company, drive, register, offer, statusOf };
+}
+
+test("registration status only moves along the placement process", { timeout: 180000 }, async (t) => {
+  const { db, students, drive, register, offer, statusOf } = await setup(t);
+  const d = await drive();
+  const move = (id, status) => db.query("UPDATE placement.registrations SET status=$2 WHERE id=$1", [id, status]);
+  const illegal = (id, status) => assert.rejects(move(id, status), (error) => error.code === "PT409" && /cannot move/i.test(error.message), `${status} should be refused`);
+
+  // Sheet imports insert finished registrations directly: inserts are not checked.
+  const imported = await register(d.id, students[0], "placed");
+  await offer(imported.id);
+  assert.equal(await statusOf(imported.id), "placed");
+
+  const r = await register(d.id, students[1]);
+  await illegal(r.id, "placed");
+  await move(r.id, "registered"); // unchanged status is always allowed
+  await move(r.id, "in-progress");
+  await move(r.id, "in-progress");
+  await illegal(r.id, "registered");
+  await move(r.id, "selected");
+  await illegal(r.id, "rejected");
+  await illegal(r.id, "in-progress");
+  await move(r.id, "placed");
+  await illegal(r.id, "withdrawn");
+  await illegal(r.id, "rejected");
+
+  // placed -> selected only once the registration has no active offer.
+  await illegal(imported.id, "selected");
+  await db.query("UPDATE placement.offers SET status='declined' WHERE registration_id=$1", [imported.id]);
+  await move(imported.id, "selected");
+
+  // Rejected and withdrawn registrations are final.
+  const rejected = await register(d.id, students[2], "rejected");
+  for (const status of ["registered", "in-progress", "selected", "placed", "withdrawn"]) await illegal(rejected.id, status);
+  const withdrawn = await register(d.id, students[3], "withdrawn");
+  for (const status of ["registered", "in-progress", "selected", "placed", "rejected"]) await illegal(withdrawn.id, status);
+
+  // registered -> selected (single-round drive), -> rejected, -> withdrawn.
+  for (const [i, status] of [[4, "selected"], [5, "rejected"]]) {
+    const row = await register(d.id, students[i]);
+    await move(row.id, status);
+  }
+  await move((await db.query("SELECT id FROM placement.registrations WHERE student_id=$1", [students[4]])).rows[0].id, "withdrawn");
+});
