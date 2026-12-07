@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { buildApp } from "../src/app.js";
 import { testDatabase } from "./helpers/database.js";
+import { completeOnboarding } from "./helpers/onboarding.js";
 
 // One officer, two signed-in students (a, b) and a few more students without
 // accounts, all in batch 2027 and eligible for the drives created here.
@@ -17,6 +19,7 @@ async function setup(t) {
     await db.query("INSERT INTO erp.academics(student_id,cgpa,current_backlog,attendance) VALUES($1,8.5,0,90)", [id]);
   }
   await db.query("INSERT INTO erp.memberships(user_id,role,student_id) VALUES($1,'student',$2),($3,'student',$4)", [userA, students[0], userB, students[1]]);
+  for (const id of students.slice(0, 2)) await completeOnboarding(db, id);
   const app = await buildApp({ pool, logger: false, env: { SERVICE_TOKEN: "x".repeat(32), RATE_LIMIT_USER_MAX: 1000 },
     verify: async (token) => ({ id: { officer, a: userA, b: userB }[token] }) });
   t.after(async () => { await app.close(); });
@@ -116,4 +119,71 @@ test("drive.save keeps status and other fields that the update leaves out", { ti
   assert.equal(drive.drive_date, null);
   assert.equal(drive.registration_deadline, null);
   assert.deepEqual(drive.branches, []);
+});
+
+test("a declined or revoked offer returns the registration to selected", { timeout: 180000 }, async (t) => {
+  const { db, act, call, students, drive, register, offer, statusOf } = await setup(t);
+  const d = await drive({ rounds: ["Interview"] });
+  const reg = await register(d.id, students[0]);
+  await act("round.record", { drive_id: d.id, registration_ids: [reg.id], round: 1, result: "pass" });
+  await act("offer.create", { drive_id: d.id, registration_ids: [reg.id] });
+  assert.equal(await statusOf(reg.id), "placed");
+  const offerRow = async () => (await db.query("SELECT * FROM placement.offers WHERE registration_id=$1", [reg.id])).rows[0];
+  const notices = async () => Number((await db.query("SELECT count(*) n FROM student.notifications n JOIN erp.memberships m ON m.user_id=n.user_id WHERE m.student_id=$1", [students[0]])).rows[0].n);
+  const before = await notices();
+
+  let o = await offerRow();
+  await act("offer.decide", { id: o.id, revision: o.revision, status: "declined" });
+  assert.equal(await statusOf(reg.id), "selected");
+  assert.equal(await notices(), before, "returning to selected is not announced as a new selection");
+
+  // Registration counts agree with offer counts: dashboard, drive report and placement report.
+  const pipeline = (await call("GET", "/student/dashboard", "a")).json().data.pipeline;
+  assert.equal(pipeline.placed, 0);
+  assert.equal(pipeline.selected, 1);
+  const driveCounts = (await call("GET", "/placement/drive?id=" + d.id, "officer")).json().data.counts;
+  assert.equal(driveCounts.placed, driveCounts.active_offers);
+  assert.equal(driveCounts.placed, 0);
+  const report = (await db.query("SELECT placement.report('{\"batch\":\"2027\"}') r")).rows[0].r;
+  const placedRegistrations = Number((await db.query("SELECT count(DISTINCT r.student_id) n FROM placement.registrations r JOIN placement.drives d ON d.id=r.drive_id WHERE r.status='placed' AND d.batch='2027'")).rows[0].n);
+  assert.equal(report.summary.placed, placedRegistrations);
+  assert.equal(report.summary.placed, 0);
+
+  // The officer can make a new offer on the same registration; the student hears about it.
+  await act("offer.create", { drive_id: d.id, registration_ids: [reg.id], package_lpa: "9" });
+  assert.equal(await statusOf(reg.id), "placed");
+  o = await offerRow();
+  assert.equal(o.status, "offered");
+  assert.equal(Number(o.package_lpa), 9);
+  assert.equal(await notices(), before + 1);
+  const after = (await call("GET", "/placement/drive?id=" + d.id, "officer")).json().data.counts;
+  assert.equal(after.placed, 1);
+  assert.equal(after.active_offers, 1);
+
+  // Accepted then revoked: back to selected, and now the officer can withdraw.
+  await act("offer.decide", { id: o.id, revision: o.revision, status: "accepted" });
+  o = await offerRow();
+  await act("offer.decide", { id: o.id, revision: o.revision, status: "revoked" });
+  assert.equal(await statusOf(reg.id), "selected");
+  await act("registration.withdraw", { drive_id: d.id, registration_ids: [reg.id] });
+  assert.equal(await statusOf(reg.id), "withdrawn");
+
+  // The migration's data fix: 'placed' without an offered/accepted offer -> 'selected'.
+  const migration = readFileSync(new URL("../supabase/migrations/202612080003_lost_offer_reopens_selection.sql", import.meta.url), "utf8");
+  const dataFix = migration.match(/^UPDATE placement\.registrations r SET status='selected'[\s\S]*?;/m)[0];
+  const imported = await drive({ title: "Imported (recorded)", status: "completed" });
+  const kept = await register(imported.id, students[1], "placed");
+  await offer(kept.id, 6, "offered");
+  const keptAccepted = await register(imported.id, students[2], "placed");
+  await offer(keptAccepted.id, 6, "accepted");
+  const declined = await register(imported.id, students[3], "placed");
+  await offer(declined.id, 6, "declined");
+  const noOffer = await register(imported.id, students[4], "placed");
+  const quiet = await notices();
+  await db.query(dataFix);
+  assert.equal(await statusOf(kept.id), "placed");
+  assert.equal(await statusOf(keptAccepted.id), "placed");
+  assert.equal(await statusOf(declined.id), "selected");
+  assert.equal(await statusOf(noOffer.id), "selected");
+  assert.equal(await notices(), quiet);
 });
