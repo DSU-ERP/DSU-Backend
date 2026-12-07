@@ -196,7 +196,9 @@ const isExternalConflict = (error) =>
 // ---- Schemas -------------------------------------------------------------------
 const revision = z.number().int().min(0).max(2147483647);
 const onboardingBody = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("confirm_identity") }).strict(),
+  // revision is optional here so clients that do not send it keep working;
+  // when sent it is checked like every other step.
+  z.object({ action: z.literal("confirm_identity"), revision: revision.optional() }).strict(),
   z
     .object({
       action: z.literal("visibility"),
@@ -260,14 +262,14 @@ export function registerStudentSkillRoutes(api, { pool, env = {}, integrations }
       const sid = official.id;
       await client.query("INSERT INTO student.skill_profiles(student_id) VALUES($1) ON CONFLICT (student_id) DO NOTHING", [sid]);
       const profile = (await client.query("SELECT * FROM student.skill_profiles WHERE student_id=$1 FOR UPDATE", [sid])).rows[0];
+      if (body.revision !== undefined && profile.revision !== body.revision)
+        throw direct(409, "PROFILE_CHANGED", "Your skills profile changed in another tab. Review it and try again.", { revision: profile.revision });
       if (body.action === "confirm_identity") {
         await client.query(
           "UPDATE student.skill_profiles SET identity_confirmed_at=coalesce(identity_confirmed_at,now()),revision=revision+1,updated_at=now() WHERE student_id=$1",
           [sid],
         );
       } else {
-        if (profile.revision !== body.revision)
-          throw direct(409, "PROFILE_CHANGED", "Your skills profile changed in another tab. Review it and try again.", { revision: profile.revision });
         if (body.action === "visibility") {
           await client.query(
             "UPDATE student.skill_profiles SET visibility=$2::jsonb,visibility_saved_at=now(),revision=revision+1,updated_at=now() WHERE student_id=$1",
@@ -279,9 +281,14 @@ export function registerStudentSkillRoutes(api, { pool, env = {}, integrations }
           const { missing } = onboardingStatus(profile, accounts);
           if (missing.length)
             throw direct(409, "ONBOARDING_INCOMPLETE", "Complete every required section before finishing.", { missing });
+          // Finishing again keeps the first completion and consent times; a new
+          // onboarding or consent version records its own.
           await client.query(
-            `UPDATE student.skill_profiles SET onboarding_version=$2,onboarding_completed_at=now(),consent_version=$3,
-               consented_at=now(),revision=revision+1,updated_at=now() WHERE student_id=$1`,
+            `UPDATE student.skill_profiles SET onboarding_version=$2,
+               onboarding_completed_at=CASE WHEN onboarding_completed_at IS NULL OR onboarding_version<>$2 THEN now() ELSE onboarding_completed_at END,
+               consent_version=$3,
+               consented_at=CASE WHEN consented_at IS NULL OR consent_version IS DISTINCT FROM $3 THEN now() ELSE consented_at END,
+               revision=revision+1,updated_at=now() WHERE student_id=$1`,
             [sid, ONBOARDING_VERSION, CONSENT_VERSION],
           );
           await audit(client, req.actor.id, "skills.onboarding.complete", sid);

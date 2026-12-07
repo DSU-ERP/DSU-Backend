@@ -335,6 +335,16 @@ test("student skills routes and the sync worker", { timeout: 300000 }, async (t)
     assert.equal(profile.onboarding_version, 2);
     assert.equal(profile.consent_version, 1);
     assert.ok(profile.consented_at && profile.onboarding_completed_at);
+    // Finishing again keeps the first completion and consent times.
+    const again = await post("/student/skills/onboarding", { action: "complete", consent: true, revision: response.json().data.revision });
+    assert.equal(again.statusCode, 200);
+    const kept = await one("SELECT consented_at,onboarding_completed_at FROM student.skill_profiles WHERE student_id=$1", [students.a]);
+    assert.deepEqual(kept, { consented_at: profile.consented_at, onboarding_completed_at: profile.onboarding_completed_at });
+    // The identity step checks the revision like the other steps when it is sent.
+    const stale = await post("/student/skills/onboarding", { action: "confirm_identity", revision: again.json().data.revision - 1 });
+    assert.equal(stale.statusCode, 409);
+    assert.equal(stale.json().error.code, "PROFILE_CHANGED");
+    assert.equal((await post("/student/skills/onboarding", { action: "confirm_identity", revision: again.json().data.revision })).statusCode, 200);
     assert.deepEqual((await call("GET", "/session")).json().data, { role: "student", home: "/student", onboardingRequired: false });
     assert.equal((await call("GET", "/student/dashboard")).statusCode, 200);
     assert.equal((await call("GET", "/student/readiness")).statusCode, 200);
