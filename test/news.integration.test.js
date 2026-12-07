@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { buildApp } from "../src/app.js";
 import { testDatabase } from "./helpers/database.js";
 import { allowedLinks, cleanItems, generateNewsReport, normalizeUrl } from "../src/modules/news/generator.js";
-import { startDaily } from "../src/modules/news/service.js";
+import { startDaily, startManual } from "../src/modules/news/service.js";
 
 const item = (over = {}) => ({
   title: "Smart India Hackathon", organizer: "AICTE", category: "hackathon", location: "India", mode: "hybrid",
@@ -108,4 +108,20 @@ test("News: Placement-Officer only, refresh cooldown, one daily report", { timeo
   await (a || b).done;
   const daily = await db.query("SELECT count(*)::int n FROM placement.news_reports WHERE kind='daily' AND status='ready'");
   assert.equal(daily.rows[0].n, 1);
+
+  // A failed daily report can be retried the same day; a ready one cannot.
+  await db.query("UPDATE placement.news_reports SET status='failed',error='provider down' WHERE kind='daily'");
+  const retried = await startDaily(pool, deps);
+  assert.ok(retried, "a failed daily report is started again");
+  await retried.done;
+  const days = (await db.query("SELECT status,error FROM placement.news_reports WHERE kind='daily'")).rows;
+  assert.deepEqual(days, [{ status: "ready", error: null }]);
+  assert.equal(await startDaily(pool, deps), null);
+
+  // Two officers clicking refresh at once start one manual report.
+  await db.query("UPDATE placement.news_reports SET finished_at=now()-interval '1 hour'");
+  const clicks = await Promise.all([startManual(pool, full, deps), startManual(pool, full, deps)]);
+  assert.equal(clicks.filter((c) => c.started).length, 1, JSON.stringify(clicks.map((c) => c.started)));
+  assert.equal(clicks[0].id, clicks[1].id);
+  await clicks.find((c) => c.started).done;
 });

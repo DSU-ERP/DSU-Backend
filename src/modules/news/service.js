@@ -51,12 +51,23 @@ async function run(pool, id, deps) {
   }
 }
 
-/** Starts today's automatic report unless another instance already has. Returns { done } (the run) or null. */
+/**
+ * Starts today's automatic report unless another instance already has, or
+ * restarts it when today's run failed (or was left running by a restart).
+ * Returns { done } (the run) or null.
+ */
 export async function startDaily(pool, deps) {
   const today = istDate(deps.now ?? new Date());
+  await expireStale(pool);
+  // The unique daily row admits one run per day; a failed one is reused for
+  // the retry. Concurrent instances serialise on that row, so one restarts it.
   const { rows } = await pool.query(
     `INSERT INTO placement.news_reports(kind, report_date) VALUES ('daily', $1)
-      ON CONFLICT (report_date) WHERE kind='daily' DO NOTHING RETURNING id`,
+      ON CONFLICT (report_date) WHERE kind='daily' DO UPDATE
+        SET status='running', started_at=now(), finished_at=NULL, summary=NULL,
+            items='[]'::jsonb, sources='[]'::jsonb, error=NULL, cost_usd=NULL
+        WHERE placement.news_reports.status='failed'
+      RETURNING id`,
     [today],
   );
   return rows[0] ? { done: run(pool, rows[0].id, deps) } : null;
@@ -68,16 +79,18 @@ export async function startDaily(pool, deps) {
  */
 export async function startManual(pool, actor, deps) {
   await expireStale(pool);
-  const recent = await pool.query(
-    `SELECT id FROM placement.news_reports
+  const recentSql = `SELECT id FROM placement.news_reports
       WHERE status='running' OR (status='ready' AND finished_at > now() - make_interval(mins => $1))
-      ORDER BY started_at DESC LIMIT 1`,
-    [REFRESH_COOLDOWN_MINUTES],
-  );
-  if (recent.rows[0]) return { id: recent.rows[0].id, started: false, done: null };
+      ORDER BY started_at DESC LIMIT 1`;
+  // One statement checks and inserts; the one-running-manual index makes a
+  // concurrent second insert a no-op, so two clicks start one run.
   const { rows } = await pool.query(
-    "INSERT INTO placement.news_reports(kind, report_date, requested_by) VALUES ('manual', $1, $2) RETURNING id",
-    [istDate(deps.now ?? new Date()), actor],
+    `INSERT INTO placement.news_reports(kind, report_date, requested_by)
+      SELECT 'manual', $2, $3 WHERE NOT EXISTS(${recentSql})
+      ON CONFLICT (kind) WHERE kind='manual' AND status='running' DO NOTHING RETURNING id`,
+    [REFRESH_COOLDOWN_MINUTES, istDate(deps.now ?? new Date()), actor],
   );
-  return { id: rows[0].id, started: true, done: run(pool, rows[0].id, deps) };
+  if (rows[0]) return { id: rows[0].id, started: true, done: run(pool, rows[0].id, deps) };
+  const recent = await pool.query(recentSql, [REFRESH_COOLDOWN_MINUTES]);
+  return { id: recent.rows[0]?.id ?? null, started: false, done: null };
 }
