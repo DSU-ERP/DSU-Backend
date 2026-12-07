@@ -9,6 +9,7 @@ import {
   practiceQuestions,
   round2,
 } from "./practice-bank.js";
+import { STRIKE_LIMIT, proctoringSeverity, strikes } from "./proctoring.js";
 export const questionSchema = z
   .object({
     section: z.string().min(1).max(100),
@@ -934,7 +935,9 @@ export function registerAssessmentRoutes(api, { pool, generate, env }) {
       })
       .strict()
       .parse(req.body);
-    return runStudent(pool, req.actor.id, async (client) => {
+    // The same three-strike rule as interviews: the third warning ends the
+    // attempt, which is submitted with its saved answers and graded.
+    const outcome = await runStudent(pool, req.actor.id, async (client) => {
       const attempt = await owned(
         client,
         "attempts",
@@ -942,19 +945,22 @@ export function registerAssessmentRoutes(api, { pool, generate, env }) {
         req.actor.id,
         true,
       );
-      const counts = (events) => ({
+      const counts = (events, ended) => ({
         events: events.length,
         highRisk: integritySummary(events).high,
+        warnings: strikes(events),
+        ended,
       });
       const now = Date.now();
-      // Only events during the attempt's own time are recorded.
+      // Only events during the attempt's own time are recorded; an attempt
+      // that has ended or run out of time reports its current state.
       if (attempt.status !== "active" || Date.parse(attempt.expires_at) <= now)
-        return { data: counts(attempt.integrity) };
+        return counts(attempt.integrity, true);
       const previous = attempt.integrity.findLast(
         (event) => event.kind === input.kind,
       );
       if (previous && now - Date.parse(previous.at) < INTEGRITY_REPEAT_MS)
-        return { data: counts(attempt.integrity) };
+        return counts(attempt.integrity, false);
       const events = capIntegrity([
         ...attempt.integrity,
         {
@@ -965,12 +971,20 @@ export function registerAssessmentRoutes(api, { pool, generate, env }) {
           at: new Date(now).toISOString(),
         },
       ]);
+      const ended =
+        proctoringSeverity(input.kind) === "warning" &&
+        strikes(events) >= STRIKE_LIMIT;
       await client.query(
-        "UPDATE student.attempts SET integrity=$2 WHERE id=$1",
+        ended
+          ? "UPDATE student.attempts SET integrity=$2,status='submitted',submitted_at=least(now(),expires_at),revision=revision+1 WHERE id=$1"
+          : "UPDATE student.attempts SET integrity=$2 WHERE id=$1",
         [attempt.id, JSON.stringify(events)],
       );
-      return { data: counts(events) };
+      return { ...counts(events, ended), endedNow: ended && attempt.id };
     });
+    const { endedNow, ...data } = outcome;
+    if (endedNow) await grade([{ id: endedNow, user_id: req.actor.id }]);
+    return { data };
   });
   // AI diagnosis grounded in the stored review. Every cited question must
   // exist and match the claim; nothing is stored or shown otherwise.

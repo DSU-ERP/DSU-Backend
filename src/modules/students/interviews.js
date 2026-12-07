@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PROCTORING_SEVERITY, STRIKE_LIMIT, strikes } from "./proctoring.js";
 import { randomBytes } from "node:crypto";
 import { runStudent, owned, activity } from "./context.js";
 import { httpError } from "../../platform/http/errors.js";
@@ -262,27 +263,10 @@ const evaluate = async (generate, pool, actor, session, plan, index, answer) => 
   );
   return normalizeInterviewFeedback(feedback, { isFollowUp: isFollowUp(item), question: item.question });
 };
-// Server-assigned severity. Only warnings count toward the three-strike end;
-// information events are recorded for the report but never end a session.
-export const INTEGRITY_SEVERITY = {
-  "tab-hidden": "warning",
-  "focus-lost": "warning",
-  "fullscreen-exit": "warning",
-  "screen-stopped": "warning",
-  "camera-stopped": "warning",
-  "mic-stopped": "warning",
-  clipboard: "warning",
-  "context-menu": "warning",
-  "drag-drop": "warning",
-  "navigation-attempt": "warning",
-  "restricted-window": "warning",
-  "picture-in-picture": "warning",
-  inactive: "info",
-  "extended-display": "warning",
-};
+// Severity and strikes are shared with test attempts (./proctoring.js).
+export const INTEGRITY_SEVERITY = PROCTORING_SEVERITY;
+export { strikes };
 const INFO_EVENT_LIMIT = 20;
-export const strikes = (events) =>
-  events.filter((event) => (event.severity || INTEGRITY_SEVERITY[event.kind]) === "warning").length;
 const COACHING_ACTIONS = [
   "Ideal Answer",
   "Improve My Answer",
@@ -1000,7 +984,7 @@ export function registerInterviewRoutes(api, { pool, generate }) {
         "UPDATE student.interview_sessions SET integrity=$2 WHERE id=$1",
         [session.id, JSON.stringify(events.slice(-200))],
       );
-      const ended = severity === "warning" && warnings >= 3;
+      const ended = severity === "warning" && warnings >= STRIKE_LIMIT;
       if (ended)
         await finalize(
           client,

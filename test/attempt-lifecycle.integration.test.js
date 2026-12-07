@@ -164,4 +164,50 @@ test("attempt lifecycle: expiry and proctoring strikes", { timeout: 120000 }, as
     assert.equal((await request(`/student/attempts/${second.id}/evaluate`, {})).percentage, 75);
     assert.equal((await sweepExpired(pool)).attempts, 0);
   });
+
+  const report = (id, kind, seconds) =>
+    request(`/student/attempts/${id}/integrity`, seconds === undefined ? { kind } : { kind, seconds });
+
+  await t.test("a proctored test ends on the third warning and its saved answers are graded", async () => {
+    const paper = await aiPaper(true);
+    const started = await request(`/student/assessments/${paper.id}/start`, { accepted: true });
+    await request(`/student/attempts/${started.id}/save`, { answers: { q1: "1" }, marked: [], revision: 1 });
+    // Information events (inactivity) are recorded but never strike, as in interviews.
+    assert.deepEqual(await report(started.id, "inactive", 90), { events: 1, highRisk: 0, warnings: 0, ended: false });
+    assert.deepEqual(await report(started.id, "tab-hidden"), { events: 2, highRisk: 0, warnings: 1, ended: false });
+    assert.deepEqual(await report(started.id, "clipboard"), { events: 3, highRisk: 1, warnings: 2, ended: false });
+    assert.equal((await row(started.id)).status, "active");
+    assert.deepEqual(await report(started.id, "fullscreen-exit"), { events: 4, highRisk: 2, warnings: 3, ended: true });
+    const ended = await row(started.id);
+    assert.equal(ended.status, "completed");
+    assert.equal(ended.result.percentage, 100);
+    assert.equal(ended.result.integrity.length, 4);
+    // An ended attempt records nothing more and keeps reporting that it ended.
+    assert.deepEqual(await report(started.id, "window-blur"), { events: 4, highRisk: 2, warnings: 3, ended: true });
+    assert.equal((await row(started.id)).integrity.length, 4);
+    await request(`/student/attempts/${started.id}/save`, { answers: { q1: "0" }, marked: [], revision: 2 }, "a", 409);
+  });
+
+  await t.test("window focus loss strikes like an interview's focus-lost", async () => {
+    const paper = await aiPaper(true);
+    const started = await request(`/student/assessments/${paper.id}/start`, { accepted: true });
+    for (const kind of ["window-blur", "tab-hidden"]) await report(started.id, kind);
+    assert.equal((await report(started.id, "clipboard")).ended, true);
+    // Nothing saved: the attempt is still submitted and graded, with no answers.
+    const ended = await row(started.id);
+    assert.equal(ended.status, "completed");
+    assert.equal(ended.result.percentage, 0);
+  });
+
+  await t.test("events after the deadline are not strikes", async () => {
+    const paper = await aiPaper(true);
+    const started = await request(`/student/assessments/${paper.id}/start`, { accepted: true });
+    await report(started.id, "tab-hidden");
+    await report(started.id, "clipboard");
+    await expire(started.id);
+    const late = await report(started.id, "fullscreen-exit");
+    assert.equal(late.events, 2);
+    assert.equal(late.warnings, 2);
+    assert.equal((await row(started.id)).integrity.length, 2);
+  });
 });
