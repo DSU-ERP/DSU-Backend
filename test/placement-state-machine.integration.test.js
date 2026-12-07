@@ -206,3 +206,20 @@ test("company.save keeps active and contact fields that the update leaves out", 
   const fresh = (await act("company.save", { name: "Gamma" })).data;
   assert.equal(fresh.active, true, "new companies are active unless told otherwise");
 });
+
+test("officers can close registrations on a cancelled drive but not run it", { timeout: 180000 }, async (t) => {
+  const { act, students, drive, register, statusOf } = await setup(t);
+  const cancelled = await drive({ status: "cancelled", rounds: ["Interview"] });
+  const open = await register(cancelled.id, students[0]);
+  const chosen = await register(cancelled.id, students[1], "selected");
+  await act("round.record", { drive_id: cancelled.id, registration_ids: [open.id], round: 1, result: "pass" }, 409);
+  await act("offer.create", { drive_id: cancelled.id, registration_ids: [chosen.id] }, 409);
+  await act("registration.withdraw", { drive_id: cancelled.id, registration_ids: [open.id, chosen.id] });
+  assert.equal(await statusOf(open.id), "withdrawn");
+  assert.equal(await statusOf(chosen.id), "withdrawn");
+  // Results still arrive after the drive day: rounds stay open on completed drives.
+  const completed = await drive({ status: "completed", rounds: ["Interview"] });
+  const late = await register(completed.id, students[2]);
+  await act("round.record", { drive_id: completed.id, registration_ids: [late.id], round: 1, result: "pass" });
+  assert.equal(await statusOf(late.id), "selected");
+});
