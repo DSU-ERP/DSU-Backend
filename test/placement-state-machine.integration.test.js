@@ -223,3 +223,41 @@ test("officers can close registrations on a cancelled drive but not run it", { t
   await act("round.record", { drive_id: completed.id, registration_ids: [late.id], round: 1, result: "pass" });
   assert.equal(await statusOf(late.id), "selected");
 });
+
+test("deleting a drive closes its open change requests", { timeout: 180000 }, async (t) => {
+  const { db, act, officer, company, drive } = await setup(t);
+  const author = randomUUID();
+  const request = async (driveId, status) => {
+    const id = (await db.query("INSERT INTO company.drive_requests(company_id,kind,drive_id,title,created_by) VALUES($1,'change',$2,'Changed title',$3) RETURNING id", [company, driveId, author])).rows[0].id;
+    if (status !== "draft") await db.query("UPDATE company.drive_requests SET status='submitted',submitted_at=now() WHERE id=$1", [id]);
+    if (status === "returned") await db.query("UPDATE company.drive_requests SET status='returned',review_comment='Fix it' WHERE id=$1", [id]);
+    return id;
+  };
+  const remove = async (d) => act("drive.delete", { id: d.id, revision: d.revision, confirmation: d.title });
+  const cases = [];
+  for (const status of ["submitted", "draft", "returned"]) {
+    const d = await drive({ title: `Drive with a ${status} change` });
+    cases.push({ d, id: await request(d.id, status) });
+  }
+  const officerNotice = async (id) => (await db.query("SELECT read_at FROM erp.notifications WHERE audience='officer' AND entity_type='drive_request' AND entity_id=$1", [id])).rows;
+  assert.equal((await officerNotice(cases[0].id))[0].read_at, null);
+  for (const { d, id } of cases) {
+    await remove(d);
+    assert.equal((await db.query("SELECT count(*)::int n FROM placement.drives WHERE id=$1", [d.id])).rows[0].n, 0);
+    const row = (await db.query("SELECT * FROM company.drive_requests WHERE id=$1", [id])).rows[0];
+    assert.equal(row.status, "rejected");
+    assert.equal(row.drive_id, null);
+    assert.equal(row.review_comment, "The drive was deleted.");
+    assert.equal(row.reviewed_by, officer);
+    assert.ok(row.reviewed_at);
+  }
+  // The officers' "review this request" notice is resolved, as when a request is reviewed.
+  assert.ok((await officerNotice(cases[0].id))[0].read_at);
+  // Decided requests are left as they were.
+  const d = await drive({ title: "Drive with an approved change" });
+  const approved = await request(d.id, "submitted");
+  await db.query("UPDATE company.drive_requests SET status='approved',review_comment='Looks good' WHERE id=$1", [approved]);
+  await remove(d);
+  const row = (await db.query("SELECT status,review_comment FROM company.drive_requests WHERE id=$1", [approved])).rows[0];
+  assert.deepEqual({ ...row }, { status: "approved", review_comment: "Looks good" });
+});
