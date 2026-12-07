@@ -17,6 +17,7 @@ import {registerRegistrationRoutes} from './modules/students/registration.js';
 import { registerCampusRoutes } from "./modules/campus/routes.js";
 import { registerPortalRoutes } from "./modules/portal/routes.js";
 import { registerNewsRoutes } from "./modules/news/routes.js";
+import { registerFridayQueryRoutes } from "./modules/portal/friday-query.js";
 import { registerStudentRoutes } from "./modules/students/routes.js";
 import { registerDriveIntakeRoutes } from "./modules/portal/drive-intake.js";
 import { createResearch } from "./modules/research/index.js";
@@ -276,6 +277,7 @@ export async function buildApp({
     registerCampusRoutes(api, { pool });
     registerPortalRoutes(api, { pool });
     registerNewsRoutes(api, { pool, env, request: newsRequest });
+    registerFridayQueryRoutes(api, { pool });
     registerStudentRoutes(api, { pool, generate, env, research, storage });
     registerDriveIntakeRoutes(api, { pool });
     registerOfficerTools(api, { pool, env, generate });
