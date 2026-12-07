@@ -158,6 +158,21 @@ test("agent traces record real steps, stay admin-only and never hold private con
     assert.deepEqual(filtered.rows.map((r) => r.id), [id]);
   });
 
+  await t.test("a finished step never goes back to running", async () => {
+    const id = randomUUID();
+    const now = new Date();
+    await ok("POST", "/ops/traces", "officer", { id, assistant: "officer", startedAt: now.toISOString() });
+    const step = { seq: 1, node: "tool", kind: "tool", label: "find_students", status: "running", started_at: now.toISOString() };
+    const done = { ...step, status: "completed", ended_at: new Date(now.getTime() + 40).toISOString(), duration_ms: 40 };
+    await ok("POST", `/ops/traces/${id}/steps`, "officer", { steps: [step] });
+    await ok("POST", `/ops/traces/${id}/steps`, "officer", { steps: [done] });
+    // A late or retried 'running' upsert of the same step changes nothing.
+    await ok("POST", `/ops/traces/${id}/steps`, "officer", { steps: [step] });
+    const [stored] = (await run(id)).steps;
+    assert.equal(stored.status, "completed");
+    assert.equal(stored.duration_ms ?? stored.durationMs, 40);
+  });
+
   await t.test("runs expire after seven days and are removed", async () => {
     const before = (await ok("GET", "/admin/agent-runs", "stranger")).counts.total;
     const oldest = (await db.query("SELECT id FROM ops.agent_runs ORDER BY started_at LIMIT 1")).rows[0].id;
