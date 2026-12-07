@@ -114,6 +114,14 @@ test("students ranking: engine, worker, officer API and access control", { timeo
     assert.deepEqual([model[0].status, model[0].current], ["experimental", true]);
     const topics = (await db.query("SELECT code,family,label,source FROM ranking.topics ORDER BY position")).rows;
     assert.deepEqual(topics, TOPICS.map(({ code, family, label, source }) => ({ code, family, label, source })));
+    // A retired model can never be the current one.
+    await assert.rejects(db.query("UPDATE ranking.models SET status='retired' WHERE current"), (error) => error.code === "23514");
+    await db.query("INSERT INTO ranking.models(version,status,config) VALUES('old-model-v0','retired','{\"version\":\"old-model-v0\"}')");
+    await assert.rejects(
+      db.query("UPDATE ranking.models SET current=(version='old-model-v0') WHERE version='old-model-v0'"),
+      (error) => error.code === "23514",
+    );
+    await db.query("DELETE FROM ranking.models WHERE version='old-model-v0'");
   });
 
   await t.test("worker-only functions refuse ordinary API transactions", async () => {
