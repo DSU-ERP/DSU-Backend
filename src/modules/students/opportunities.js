@@ -67,11 +67,12 @@ export function opportunityEligibility(
       "Official university academics, drive criteria, deadline and active offers. AI advice does not change this decision.",
   };
 }
+// Internship offers never block later drives (upward-only rule ignores them).
 export async function highestRank(client, studentId) {
   return Number(
     (
       await client.query(
-        "SELECT coalesce(max(CASE WHEN o.package_lpa<=5 THEN 1 WHEN o.package_lpa<=10 THEN 2 WHEN o.package_lpa<=15 THEN 3 ELSE 4 END),0) rank FROM placement.offers o JOIN placement.registrations r ON r.id=o.registration_id WHERE r.student_id=$1 AND o.status IN ('offered','accepted')",
+        "SELECT coalesce(max(CASE WHEN o.package_lpa<=5 THEN 1 WHEN o.package_lpa<=10 THEN 2 WHEN o.package_lpa<=15 THEN 3 ELSE 4 END),0) rank FROM placement.offers o JOIN placement.registrations r ON r.id=o.registration_id JOIN placement.drives d ON d.id=r.drive_id WHERE r.student_id=$1 AND o.status IN ('offered','accepted') AND d.employment_type IS DISTINCT FROM 'internship'",
         [studentId],
       )
     ).rows[0].rank,
