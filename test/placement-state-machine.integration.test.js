@@ -89,3 +89,31 @@ test("registration status only moves along the placement process", { timeout: 18
   }
   await move((await db.query("SELECT id FROM placement.registrations WHERE student_id=$1", [students[4]])).rows[0].id, "withdrawn");
 });
+
+test("drive.save keeps status and other fields that the update leaves out", { timeout: 180000 }, async (t) => {
+  const { act, company } = await setup(t);
+  const base = { company_id: company, title: "Graduate engineer", package_lpa: "8", academic_year: "2026-27", batch: "2027",
+    min_cgpa: "7", max_backlogs: "0", rounds: ["Aptitude", "HR"] };
+  let drive = (await act("drive.save", base)).data;
+  assert.equal(drive.status, "upcoming", "a new drive starts upcoming");
+  drive = (await act("drive.save", { ...base, id: drive.id, revision: drive.revision, status: "completed", description: "Campus hiring",
+    drive_date: "2027-01-20", registration_deadline: "2027-01-10", branches: ["CSE"] })).data;
+  assert.equal(drive.status, "completed");
+  // An edit that does not mention these keys must not reopen the drive or clear them.
+  drive = (await act("drive.save", { ...base, id: drive.id, revision: drive.revision, title: "Graduate engineer (2027)" })).data;
+  assert.equal(drive.title, "Graduate engineer (2027)");
+  assert.equal(drive.status, "completed");
+  assert.equal(drive.description, "Campus hiring");
+  assert.equal(drive.drive_date, "2027-01-20");
+  assert.equal(drive.registration_deadline, "2027-01-10");
+  assert.deepEqual(drive.branches, ["CSE"]);
+  // Explicit values still apply, including reopening and clearing.
+  drive = (await act("drive.save", { ...base, id: drive.id, revision: drive.revision, status: "cancelled" })).data;
+  assert.equal(drive.status, "cancelled");
+  drive = (await act("drive.save", { ...base, id: drive.id, revision: drive.revision, status: "upcoming", description: "", drive_date: "", registration_deadline: "", branches: [] })).data;
+  assert.equal(drive.status, "upcoming");
+  assert.equal(drive.description, "");
+  assert.equal(drive.drive_date, null);
+  assert.equal(drive.registration_deadline, null);
+  assert.deepEqual(drive.branches, []);
+});
