@@ -189,6 +189,19 @@ test(
           ).rows[0].count,
           1,
         );
+        // A later draft save cannot move a completed registration back to
+        // draft while the profile stays onboarded; the fields still save.
+        const later = await request(
+          matchedUser,
+          payload({ revision: 2, step: 1, complete: false, details: { ...payload().details, dreamRoles: "Data engineer" } }),
+        );
+        assert.equal(later.status, "completed");
+        assert.equal(later.home, "/student/dashboard");
+        const after = await request(matchedUser);
+        assert.equal(after.draft.status, "completed");
+        assert.equal(after.draft.step, 1);
+        assert.equal(after.draft.details.dreamRoles, "Data engineer");
+        assert.equal(after.profile.onboarded, true);
       },
     );
     await t.test(

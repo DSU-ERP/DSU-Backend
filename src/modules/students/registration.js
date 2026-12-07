@@ -145,10 +145,15 @@ export function registerRegistrationRoutes(api, { pool }) {
             [req.actor.id, JSON.stringify(details), LOCKED_PROFILE_KEYS],
           );
       }
-      await client.query(
-        "UPDATE student.registration_drafts SET status=$2 WHERE user_id=$1",
-        [req.actor.id, status],
-      );
+      // Completion is final: a later draft save keeps the registration
+      // completed (its fields still save) instead of moving it back to draft
+      // while the profile stays onboarded.
+      status = (
+        await client.query(
+          "UPDATE student.registration_drafts SET status=CASE WHEN status='completed' THEN status ELSE $2 END WHERE user_id=$1 RETURNING status",
+          [req.actor.id, status],
+        )
+      ).rows[0].status;
       return {
         data: {
           revision: rows[0].revision,
