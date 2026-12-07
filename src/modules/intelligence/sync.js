@@ -22,6 +22,9 @@ import {
 export const LEASE = "10 minutes";
 export const SNAPSHOTS_KEPT = 5;
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
+// Rate-limited retries do not consume attempts; a job still rate limited this
+// long after it was queued fails instead of retrying forever.
+export const RATE_LIMIT_MAX_HOURS = 24;
 
 // Human labels live in constants.js so every view shares them.
 export { METRIC_LABELS } from "./constants.js";
@@ -416,17 +419,31 @@ export async function recordFailure(pool, job, error, now = Date.now(), ran = nu
       await setJob("failed", null);
       await setAccount("failed", code);
     } else if (code === "RATE_LIMITED") {
-      // Rate limits do not consume attempts; resume after the provider's reset.
-      const runAt = new Date(Math.max(error.retryAt?.getTime?.() || 0, now + 60000)).toISOString();
-      await setJob("pending", runAt, ",attempts=greatest(attempts-1,0),reason='retry'");
-      await setAccount("pending", code);
+      // Rate limits do not consume attempts; resume after the provider's
+      // reset, unless the job has been retrying for RATE_LIMIT_MAX_HOURS.
+      const { exhausted } = (
+        await client.query(
+          "SELECT created_at<=now()-make_interval(hours=>$2) AS exhausted FROM student.sync_jobs WHERE id=$1",
+          [job.id, RATE_LIMIT_MAX_HOURS],
+        )
+      ).rows[0];
+      if (exhausted) {
+        await setJob("failed", null);
+        await setAccount("failed", code);
+      } else {
+        const runAt = new Date(Math.max(error.retryAt?.getTime?.() || 0, now + 60000)).toISOString();
+        await setJob("pending", runAt, ",attempts=greatest(attempts-1,0),reason='retry'");
+        await setAccount("pending", code);
+      }
     } else if (job.attempts >= job.max_attempts) {
       await setJob("failed", null);
       await setAccount("failed", code);
     } else {
+      // A retry is queued: the account is pending (keeping the last error)
+      // and becomes failed only when the job fails for good.
       const runAt = new Date(now + 2 ** job.attempts * 60000).toISOString();
       await setJob("pending", runAt, ",reason='retry'");
-      await setAccount("failed", code);
+      await setAccount("pending", code);
     }
     return false;
   });
@@ -442,24 +459,34 @@ export async function runJob(ctx, job) {
   // Identity the job runs against; failures are recorded only while it still matches.
   let ran = null;
   try {
-    const account = (
-      await workerTransaction(ctx.pool, (c) =>
-        c.query(
-          "UPDATE student.platform_accounts SET sync_status='running',last_attempt_at=now() WHERE id=$1 AND state='linked' RETURNING *",
-          [job.account_id],
-        ),
-      )
-    ).rows[0];
-    if (!account || !SYNCABLE_AUTH.includes(account.auth_method)) {
-      await workerTransaction(ctx.pool, (c) =>
-        c.query("UPDATE student.sync_jobs SET status='cancelled',leased_until=NULL,updated_at=now() WHERE id=$1", [job.id]),
-      );
-      if (account)
-        await workerTransaction(ctx.pool, (c) =>
-          c.query("UPDATE student.platform_accounts SET sync_status='not_applicable' WHERE id=$1", [account.id]),
-        );
+    // One transaction: the account is marked running only while this worker
+    // still holds the job's lease, and a job for an account that cannot sync
+    // is cancelled together with marking the account not_applicable.
+    const { account, owned } = await workerTransaction(ctx.pool, async (c) => {
+      const latest = (
+        await c.query("SELECT * FROM student.platform_accounts WHERE id=$1 AND state='linked' FOR UPDATE", [job.account_id])
+      ).rows[0];
+      if (!(await ownsJob(c, job))) return { account: null, owned: false };
+      if (!latest || !SYNCABLE_AUTH.includes(latest.auth_method)) {
+        await c.query("UPDATE student.sync_jobs SET status='cancelled',leased_until=NULL,updated_at=now() WHERE id=$1", [job.id]);
+        if (latest)
+          await c.query(
+            `UPDATE student.platform_accounts SET sync_status='not_applicable' WHERE id=$1
+               AND NOT EXISTS(SELECT 1 FROM student.sync_jobs j WHERE j.account_id=$1 AND j.id<>$2 AND j.status IN ('pending','running'))`,
+            [latest.id, job.id],
+          );
+        return { account: null, owned: true };
+      }
+      const running = (
+        await c.query("UPDATE student.platform_accounts SET sync_status='running',last_attempt_at=now() WHERE id=$1 RETURNING *", [latest.id])
+      ).rows[0];
+      return { account: running, owned: true };
+    });
+    if (!owned) {
+      ctx.log?.({ event: "sync_job_stale", jobId: String(job.id), platform: job.platform, code: "LEASE_LOST" });
       return "cancelled";
     }
+    if (!account) return "cancelled";
     ran = { external_id: account.external_id, handle: account.handle };
     let result;
     if (account.platform === "github") {

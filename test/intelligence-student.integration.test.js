@@ -6,7 +6,7 @@ import { testDatabase } from "./helpers/database.js";
 import { createSecrets } from "../src/platform/crypto/secrets.js";
 import { assertFineGrainedToken } from "../src/modules/intelligence/github.js";
 import { ProviderError } from "../src/modules/intelligence/platforms.js";
-import { claimJobs, credentialAad, enqueue, enqueueScheduled, workerTransaction } from "../src/modules/intelligence/sync.js";
+import { claimJobs, credentialAad, enqueue, enqueueScheduled, runJob, workerTransaction } from "../src/modules/intelligence/sync.js";
 import { createSyncWorker } from "../src/modules/intelligence/worker.js";
 
 const KEYS = `k1:${randomBytes(32).toString("base64")}`;
@@ -379,8 +379,9 @@ test("student skills routes and the sync worker", { timeout: 300000 }, async (t)
     const job = await one("SELECT status,attempts,last_error,reason,EXTRACT(EPOCH FROM run_after-now())::int AS wait FROM student.sync_jobs WHERE account_id=$1 ORDER BY id DESC LIMIT 1", [account.id]);
     assert.deepEqual([job.status, job.attempts, job.last_error, job.reason], ["pending", 1, "PROVIDER_UNAVAILABLE", "retry"]);
     assert.ok(job.wait > 100 && job.wait <= 120, "2^1 minutes backoff, got " + job.wait);
+    // A retry is queued, so the account is pending (with the last error), not failed.
     const state = await one("SELECT sync_status,sync_error FROM student.platform_accounts WHERE id=$1", [account.id]);
-    assert.deepEqual(state, { sync_status: "failed", sync_error: "PROVIDER_UNAVAILABLE" });
+    assert.deepEqual(state, { sync_status: "pending", sync_error: "PROVIDER_UNAVAILABLE" });
     assert.ok(logs.some((l) => l.event === "sync_job_failed" && l.code === "PROVIDER_UNAVAILABLE"));
 
     // Rate limits reschedule at the provider reset and do not consume attempts.
@@ -392,6 +393,15 @@ test("student skills routes and the sync worker", { timeout: 300000 }, async (t)
     assert.equal(limited.attempts, 1);
     assert.ok(Math.abs(Number(limited.at) * 1000 - reset.getTime()) < 2000);
     assert.equal(calls.refresh.length, 1, "no second refresh while the token is fresh");
+    // Rate-limited retries are bounded by the job's age: after 24 hours the
+    // job fails and so does the account.
+    await db.query("UPDATE student.sync_jobs SET run_after=now(),created_at=now()-interval '25 hours' WHERE account_id=$1 AND status='pending'", [account.id]);
+    assert.equal(await worker.runOnce(), 1);
+    const capped = await one("SELECT id,status,last_error FROM student.sync_jobs WHERE account_id=$1 ORDER BY created_at LIMIT 1", [account.id]);
+    assert.deepEqual([capped.status, capped.last_error], ["failed", "RATE_LIMITED"]);
+    assert.deepEqual(await one("SELECT sync_status,sync_error FROM student.platform_accounts WHERE id=$1", [account.id]), { sync_status: "failed", sync_error: "RATE_LIMITED" });
+    // The next attempt starts from a fresh job, as after any terminal failure.
+    await workerTransaction(pool, (c) => enqueue(c, { id: account.id, student_id: students.a, platform: "github" }, "manual"));
   });
 
   await t.test("worker: revoked credentials stop retries without touching onboarding", async () => {
@@ -436,6 +446,22 @@ test("student skills routes and the sync worker", { timeout: 300000 }, async (t)
     assert.equal(await worker.runOnce(), 1);
     assert.deepEqual(await one("SELECT sync_status,sync_error FROM student.platform_accounts WHERE id=$1", [account.id]), { sync_status: "failed", sync_error: "PLATFORM_ACCOUNT_NOT_FOUND" });
     huggingface.fail = null;
+    // A job whose lease was lost before it started never marks the account running.
+    await workerTransaction(pool, (c) => enqueue(c, account, "manual"));
+    const [lost] = await claimJobs(pool, 1, { platform: "huggingface" });
+    await db.query("UPDATE student.sync_jobs SET attempts=attempts+1 WHERE id=$1", [lost.id]);
+    const ctx = { pool, huggingface, now: Date.now, log: () => {} };
+    assert.equal(await runJob(ctx, lost), "cancelled");
+    assert.equal((await one("SELECT sync_status FROM student.platform_accounts WHERE id=$1", [account.id])).sync_status, "failed");
+    await db.query("UPDATE student.sync_jobs SET status='cancelled' WHERE id=$1", [lost.id]);
+    // A job for an account that is not syncable is cancelled and the account
+    // marked not_applicable in one step.
+    const linkedin = await one("SELECT id,student_id,platform FROM student.platform_accounts WHERE student_id=$1 AND platform='linkedin'", [students.a]);
+    await workerTransaction(pool, (c) => enqueue(c, linkedin, "manual"));
+    const [unsyncable] = await claimJobs(pool, 1, { platform: "linkedin" });
+    assert.equal(await runJob(ctx, unsyncable), "cancelled");
+    assert.equal((await one("SELECT status FROM student.sync_jobs WHERE id=$1", [unsyncable.id])).status, "cancelled");
+    assert.equal((await one("SELECT sync_status FROM student.platform_accounts WHERE id=$1", [linkedin.id])).sync_status, "not_applicable");
   });
 
   await t.test("required platforms cannot be disconnected or declared absent, and a refused request changes nothing", async () => {
