@@ -88,8 +88,8 @@ export function createSyncWorker({
     }
   }
 
-  // Timed student work (test attempts) whose time ran out is submitted and
-  // graded here as well as lazily by the API. Fails on its own, like ranking.
+  // Timed student work whose time ran out (test attempts, interview sessions)
+  // is finished here as well as lazily by the API. Fails on its own, like ranking.
   let lastExpirySweep = 0;
   async function expiryStep() {
     if (now() - lastExpirySweep < expirySweepMs) return;
@@ -100,7 +100,7 @@ export function createSyncWorker({
           if (error?.code !== "AI_DEFERRED") log({ event: "expiry_grading_error", id: String(id), code: error?.code || "GRADING_FAILED" });
         },
       });
-      if (swept.attempts) log({ event: "expired_work_submitted", ...swept });
+      if (swept.attempts || swept.sessions) log({ event: "expired_work_finished", ...swept });
     } catch (error) {
       if (!isPendingMigration(error)) log({ event: "expiry_sweep_error", code: error?.code || "EXPIRY_SWEEP_ERROR" });
     }

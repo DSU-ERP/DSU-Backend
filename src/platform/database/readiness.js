@@ -100,6 +100,8 @@ const required = [
   ["column", "placement", "drive_audience_rules", "selected_only"],
   // 202612080011_attempt_expiry.sql
   ["function", "student", "expire_attempts", null],
+  // 202612080012_interview_session_expiry.sql
+  ["function", "student", "expired_interview_sessions", null],
 ];
 
 const missingSql = `

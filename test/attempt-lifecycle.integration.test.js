@@ -40,9 +40,26 @@ test("attempt lifecycle: expiry and proctoring strikes", { timeout: 120000 }, as
     correctIndex: null,
     expectedPoints: ["Outcome evidence"],
   };
-  let evaluations = 0;
+  let evaluations = 0,
+    failInterview = false;
+  const interviewFeedback = {
+    scores: Object.fromEntries(
+      ["relevance", "clarity", "confidence", "structure", "specificity", "roleFit", "communication", "depth", "conciseness", "accuracy", "overall"].map((key) => [key, 7]),
+    ),
+    quality: "Good",
+    explanation: "Use more specific evidence.",
+    strengths: ["Clear structure"],
+    improvements: ["Quantify the outcome"],
+    followUp: null,
+    turn: { kind: "answer", scored: true, reason: "A genuine answer." },
+    star: { applicable: false, situation: false, task: false, action: false, result: false, missing: [], score: null, feedback: null },
+  };
   const ai = async ({ kind, input }) => {
     await db.exec("DELETE FROM student.ai_requests");
+    if (kind === "interview.evaluate") {
+      if (failInterview) throw Error("simulated provider outage");
+      return interviewFeedback;
+    }
     if (kind === "assessment.generate") return { title: "Role preparation", questions: [mcq] };
     if (kind === "assessment.evaluate") {
       evaluations++;
@@ -209,5 +226,82 @@ test("attempt lifecycle: expiry and proctoring strikes", { timeout: 120000 }, as
     assert.equal(late.events, 2);
     assert.equal(late.warnings, 2);
     assert.equal((await row(started.id)).integrity.length, 2);
+  });
+
+  const interviewPlan = () =>
+    request("/student/interviews", {
+      source: "manual",
+      goal: "Prepare for a graduate analyst interview",
+      config: { durationMinutes: 10, language: "en-IN", tone: "friendly", depth: "moderate", questionCount: 3 },
+      manualQuestions: [
+        "Tell me about a time you resolved a team conflict.",
+        "Describe a project you are proud of.",
+        "Why do you want this role?",
+      ],
+    });
+  const startSession = async (mode = "mock") =>
+    request(`/student/interviews/${(await interviewPlan()).id}/sessions`, { mode, accepted: true });
+  const session = async (id) => (await db.query("SELECT * FROM student.interview_sessions WHERE id=$1", [id])).rows[0];
+  const expireSession = (id) =>
+    db.query("UPDATE student.interview_sessions SET expires_at=now()-interval '1 second' WHERE id=$1", [id]);
+  const completions = async (id) =>
+    (await db.query("SELECT count(*)::int n FROM student.activity WHERE resource_id=$1 AND kind='interview.completed'", [id])).rows[0].n;
+
+  await t.test("a finished interview session is never re-finalized into another state", async () => {
+    const started = await startSession("proctored");
+    failInterview = true;
+    await request(`/student/sessions/${started.id}/answer`, { questionIndex: 0, answer: "I mediated between two teammates and we shipped on time." }, "a", 503);
+    failInterview = false;
+    for (const kind of ["tab-hidden", "clipboard", "fullscreen-exit"])
+      await request(`/student/sessions/${started.id}/integrity`, { kind });
+    assert.equal((await session(started.id)).status, "terminated");
+    // A terminated session whose reason was never stored (older rows) stays
+    // terminated when a pending evaluation is retried; the report still updates.
+    await db.query("UPDATE student.interview_sessions SET termination_reason=NULL WHERE id=$1", [started.id]);
+    const { report } = await request(`/student/sessions/${started.id}/evaluate`, {});
+    const after = await session(started.id);
+    assert.equal(after.status, "terminated");
+    assert.equal(report.answered, 1);
+    assert.equal(report.graded, 1);
+    assert.equal(report.pending, 0);
+    assert.deepEqual(after.report, report);
+    assert.equal(await completions(started.id), 1, "only the first finalize records completion");
+  });
+
+  await t.test("expired interview sessions are completed before lists and stats are read", async () => {
+    const started = await startSession();
+    await expireSession(started.id);
+    const stats = await request("/student/interviews/stats");
+    assert.ok(!stats.statuses.some((s) => s.status === "active"), JSON.stringify(stats.statuses));
+    const stored = await session(started.id);
+    assert.equal(stored.status, "completed");
+    assert.equal(Date.parse(stored.ended_at), Date.parse(stored.expires_at));
+    const listed = await request("/student/interview-sessions?status=active");
+    assert.equal(listed.rows.length, 0);
+  });
+
+  await t.test("the worker sweep completes expired interview sessions", async () => {
+    const started = await startSession();
+    const live = await startSession();
+    await expireSession(started.id);
+    const swept = await sweepExpired(pool);
+    assert.equal(swept.sessions, 1);
+    assert.equal((await session(started.id)).status, "completed");
+    assert.ok((await session(started.id)).report);
+    assert.equal(await completions(started.id), 1);
+    assert.equal((await session(live.id)).status, "active");
+  });
+
+  await t.test("interview integrity events after the deadline are not recorded", async () => {
+    const started = await startSession("proctored");
+    await request(`/student/sessions/${started.id}/integrity`, { kind: "tab-hidden" });
+    await expireSession(started.id);
+    const late = await request(`/student/sessions/${started.id}/integrity`, { kind: "clipboard" });
+    assert.equal(late.recorded, false);
+    assert.equal(late.warnings, 1);
+    assert.equal(late.ended, true);
+    const stored = await session(started.id);
+    assert.equal(stored.integrity.length, 1);
+    assert.equal(stored.status, "completed");
   });
 });

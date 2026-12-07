@@ -294,18 +294,41 @@ async function finalize(client, actor, session, reason = null) {
     )
   ).rows;
   const report = makeReport(answers);
-  await client.query(
-    "UPDATE student.interview_sessions SET status=$2,ended_at=coalesce(ended_at,least(now(),expires_at)),report=$3,termination_reason=$4 WHERE id=$1",
-    [
-      session.id,
-      reason ? "terminated" : "completed",
-      JSON.stringify(report),
-      reason,
-    ],
-  );
-  if (session.status === "active")
-    await activity(client, actor, "interview.completed", session.id);
+  // Only an active session ends here. A session that already ended keeps its
+  // status, end time and reason; finalizing it again (after a retried
+  // evaluation) only refreshes its report.
+  const ended = (
+    await client.query(
+      "UPDATE student.interview_sessions SET status=$2,ended_at=coalesce(ended_at,least(now(),expires_at)),report=$3,termination_reason=$4 WHERE id=$1 AND status='active' RETURNING id",
+      [
+        session.id,
+        reason ? "terminated" : "completed",
+        JSON.stringify(report),
+        reason,
+      ],
+    )
+  ).rows.length;
+  if (ended) await activity(client, actor, "interview.completed", session.id);
+  else
+    await client.query(
+      "UPDATE student.interview_sessions SET report=$2 WHERE id=$1",
+      [session.id, JSON.stringify(report)],
+    );
   return report;
+}
+/**
+ * Completes the actor's sessions whose time ran out (all of them, or one), so
+ * lists and stats never count an expired session as active. Used lazily by
+ * the routes and by the worker sweep. Sessions another request holds are
+ * skipped; that request finishes them.
+ */
+export async function finalizeExpiredSessions(client, actor, sessionId = null) {
+  const { rows } = await client.query(
+    "SELECT * FROM student.interview_sessions WHERE user_id=$1 AND status='active' AND expires_at<=now() AND ($2::uuid IS NULL OR id=$2) ORDER BY expires_at LIMIT 20 FOR UPDATE SKIP LOCKED",
+    [actor, sessionId],
+  );
+  for (const session of rows) await finalize(client, actor, session);
+  return rows.length;
 }
 export function registerInterviewRoutes(api, { pool, generate }) {
   api.get("/student/interviews", async (req) => {
@@ -317,27 +340,32 @@ export function registerInterviewRoutes(api, { pool, generate }) {
       })
       .strict()
       .parse(req.query);
-    return runStudent(pool, req.actor.id, async (client) => ({
-      data: (
-        await client.query(
+    return runStudent(pool, req.actor.id, async (client) => {
+      await finalizeExpiredSessions(client, req.actor.id);
+      return {
+        data: (
+          await client.query(
           `SELECT i.id,i.title,i.goal,i.config,i.created_at,i.archived,jsonb_array_length(i.questions) questions,
       (SELECT count(*)::int FROM student.interview_sessions s WHERE s.interview_id=i.id AND s.status='completed') sessions,
       (SELECT coalesce(sum(extract(epoch FROM ended_at-started_at)),0)::int FROM student.interview_sessions s WHERE s.interview_id=i.id AND s.status<>'active') seconds
       FROM student.interviews i WHERE user_id=$1 AND archived=$2 AND strpos(lower(title||' '||goal),lower($3))>0 AND ($4::timestamptz IS NULL OR created_at>=$4) ORDER BY created_at DESC,id LIMIT 100`,
-          [req.actor.id, q.archived === "true", q.search, q.from || null],
-        )
-      ).rows,
-    }));
+            [req.actor.id, q.archived === "true", q.search, q.from || null],
+          )
+        ).rows,
+      };
+    });
   });
   api.get("/student/interview-sessions", async (req) => {
     const input = z.object({ search: z.string().max(100).default(""), status: z.enum(["all", "active", "completed", "terminated"]).default("all"), page: z.coerce.number().int().min(1).max(200).default(1) }).parse(req.query);
     return runStudent(pool, req.actor.id, async (client) => {
+      await finalizeExpiredSessions(client, req.actor.id);
       const rows = (await client.query("SELECT s.id,s.interview_id,s.status,s.mode,s.started_at,s.ended_at,s.report,i.title FROM student.interview_sessions s JOIN student.interviews i ON i.id=s.interview_id WHERE s.user_id=$1 AND ($2='all' OR s.status=$2) AND strpos(lower(i.title),lower($3))>0 ORDER BY s.started_at DESC,s.id LIMIT 25 OFFSET $4", [req.actor.id, input.status, input.search, (input.page - 1) * 24])).rows;
       return { data: { rows: rows.slice(0, 24), page: input.page, hasMore: rows.length > 24 } };
     });
   });
   api.get("/student/interviews/stats", async (req) =>
     runStudent(pool, req.actor.id, async (client) => {
+      await finalizeExpiredSessions(client, req.actor.id);
       // Aggregate in one actor-scoped snapshot instead of eight network round trips.
       const data = (await client.query(`SELECT (SELECT to_jsonb(row) FROM (SELECT count(*)::int plans,coalesce(sum(jsonb_array_length(questions)),0)::int questions FROM student.interviews WHERE user_id=$1 AND NOT archived) row) AS "plans",
       (SELECT to_jsonb(row) FROM (SELECT count(*)::int total,count(*) FILTER(WHERE status='completed')::int completed,coalesce(sum(extract(epoch FROM ended_at-started_at)) FILTER(WHERE status<>'active'),0)::int seconds FROM student.interview_sessions WHERE user_id=$1) row) AS "sessions",
@@ -952,13 +980,19 @@ export function registerInterviewRoutes(api, { pool, generate }) {
         req.actor.id,
         true,
       );
+      // Only events during an active session's own time are recorded. A
+      // session whose time ran out is completed here, as on any other read.
+      const expired =
+        session.status === "active" &&
+        Date.parse(session.expires_at) <= Date.now();
+      if (expired) await finalize(client, req.actor.id, session);
       const unchanged = {
         warnings: strikes(session.integrity),
-        ended: session.status !== "active",
+        ended: session.status !== "active" || expired,
         severity,
         recorded: false,
       };
-      if (session.status !== "active")
+      if (unchanged.ended)
         return { data: unchanged };
       if (input.incidentId && session.integrity.some(event => event.incidentId === input.incidentId))
         return { data: unchanged };
