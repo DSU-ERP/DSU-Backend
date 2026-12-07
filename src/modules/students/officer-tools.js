@@ -6,6 +6,7 @@ import {
   codeHash,
   newClassCode,
   integritySummary,
+  attemptGrader,
 } from "./assessments.js";
 import { eventSchema } from "./calendar.js";
 import { databaseError, httpError } from "../../platform/http/errors.js";
@@ -46,6 +47,7 @@ export function checkDrafts(input, questions) {
   return drafts.map(({ id: _id, ...q }) => q);
 }
 export function registerOfficerTools(api, { pool, env, generate }) {
+  const { expire, grade } = attemptGrader({ pool, generate });
   const run = (req, fn) =>
     withActor(pool, req.actor.id, async (client) => {
       try {
@@ -175,19 +177,27 @@ export function registerOfficerTools(api, { pool, env, generate }) {
       return { data: { ...rows[0], code } };
     });
   });
-  api.get("/placement/tools/assessments/:id/results", async (req) =>
-    run(req, async (client) => ({
+  api.get("/placement/tools/assessments/:id/results", async (req) => {
+    const id = z.uuid().parse(req.params.id);
+    // Attempts whose time ran out are submitted and graded before they are
+    // listed, so none shows as active after its deadline.
+    await grade(
+      await run(req, (client) => expire(client, { assessment: id })),
+      (error, attempt) =>
+        req.log.warn({ attempt, code: error?.code }, "expired attempt grading deferred"),
+    );
+    return run(req, async (client) => ({
       data: (
         await client.query(
           "SELECT a.id,a.identity,a.status,a.started_at,a.submitted_at,a.result,a.integrity FROM student.attempts a JOIN student.assessments t ON t.id=a.assessment_id WHERE t.kind='assigned' AND t.id=$1 ORDER BY a.started_at DESC LIMIT 100",
-          [z.uuid().parse(req.params.id)],
+          [id],
         )
       ).rows.map((row) => {
         const summary = integritySummary(row.integrity);
         return { ...row, integritySummary: summary, highRisk: summary.high };
       }),
-    })),
-  );
+    }));
+  });
   // AI drafts for the officer to review and edit. Drafts are validated like
   // saved questions and are never stored or published by this endpoint.
   api.post("/placement/tools/assessments/generate", async (req) => {

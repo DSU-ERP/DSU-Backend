@@ -262,8 +262,12 @@ async function paper(client, id, actor, batch, existingAttempt = false) {
     throw httpError(404, "NOT_FOUND", "This assessment is unavailable.");
   return result;
 }
-export function registerAssessmentRoutes(api, { pool, generate, env }) {
-  const secret = env.ASSESSMENT_CODE_SECRET || env.SERVICE_TOKEN;
+/**
+ * Grading for submitted attempts, shared by the student routes, the officer
+ * results and the worker sweep. `evaluate(actor, id)` runs as the attempt's
+ * student, exactly as their own submit does.
+ */
+export function attemptGrader({ pool, generate }) {
   const evaluate = async (actor, id) => {
     const context = await runStudent(pool, actor, async (client, official) => {
       const attempt = await owned(client, "attempts", id, actor, true),
@@ -444,6 +448,41 @@ export function registerAssessmentRoutes(api, { pool, generate, env }) {
       return presentResult(locked.result || result, answerRelease(assessment));
     });
   };
+  /**
+   * The single expiry path. Attempts whose time ran out are submitted with the
+   * answers they saved (submitted_at is the deadline, as a time-up submit), then
+   * graded with the same evaluation a submit runs. `client` is a transaction of
+   * the caller (a student, an officer or the sync worker); the database decides
+   * which attempts that caller may expire. Run `grade` after that transaction
+   * commits: grading opens the student's own transactions.
+   */
+  const expire = async (client, { user = null, assessment = null, attempt = null, limit = 100 } = {}) =>
+    (
+      await client.query(
+        "SELECT attempt_id id,attempt_user user_id FROM student.expire_attempts($1,$2,$3,$4)",
+        [user, assessment, attempt, limit],
+      )
+    ).rows;
+  /** Grades expired attempts; a grading failure leaves them submitted for a retry. */
+  const grade = async (expired, onError = () => {}) => {
+    let graded = 0;
+    for (const { id, user_id } of expired)
+      try {
+        const result = await evaluate(user_id, id);
+        if (!result?.pending) graded++;
+      } catch (error) {
+        onError(error, id);
+      }
+    return graded;
+  };
+  return { evaluate, expire, grade };
+}
+export function registerAssessmentRoutes(api, { pool, generate, env }) {
+  const secret = env.ASSESSMENT_CODE_SECRET || env.SERVICE_TOKEN;
+  const { evaluate, expire, grade } = attemptGrader({ pool, generate });
+  // Expire (and grade) the caller's own attempts whose time ran out.
+  const expireOwn = async (actor, filter) =>
+    grade(await runStudent(pool, actor, (client) => expire(client, filter)));
   api.post("/student/assessments/generate", async (req) => {
     const input = z
       .object({
@@ -593,6 +632,8 @@ export function registerAssessmentRoutes(api, { pool, generate, env }) {
       level = z.coerce.number().int().min(1).max(5).parse(req.params.level);
     // The server chooses the seed; nothing in the body can influence a paper.
     z.object({}).strict().parse(req.body ?? {});
+    // An expired unfinished paper is submitted and graded, never resumed.
+    await expireOwn(req.actor.id);
     return runStudent(pool, req.actor.id, async (client) => {
       if (level > 1) {
         const previous = (
@@ -691,6 +732,9 @@ export function registerAssessmentRoutes(api, { pool, generate, env }) {
         .strict()
         .parse(req.body),
       id = z.uuid().parse(req.params.id);
+    // An attempt whose time ran out is submitted and graded first, so it is
+    // never resumed: the start rules below then see it as taken.
+    await expireOwn(req.actor.id, { assessment: id });
     return runStudent(pool, req.actor.id, async (client, official) => {
       const assessment = await paper(
         client,
@@ -748,14 +792,11 @@ export function registerAssessmentRoutes(api, { pool, generate, env }) {
       };
     });
   });
-  api.get("/student/attempts/:id", async (req) =>
-    runStudent(pool, req.actor.id, async (client, official) => {
-      const attempt = await owned(
-          client,
-          "attempts",
-          z.uuid().parse(req.params.id),
-          req.actor.id,
-        ),
+  api.get("/student/attempts/:id", async (req) => {
+    const id = z.uuid().parse(req.params.id);
+    await expireOwn(req.actor.id, { attempt: id });
+    return runStudent(pool, req.actor.id, async (client, official) => {
+      const attempt = await owned(client, "attempts", id, req.actor.id),
         assessment = await paper(
           client,
           attempt.assessment_id,
@@ -796,8 +837,8 @@ export function registerAssessmentRoutes(api, { pool, generate, env }) {
           official: { name: official.full_name, usn: official.enrollment_no },
         },
       };
-    }),
-  );
+    });
+  });
   api.post("/student/attempts/:id/save", async (req) => {
     const input = z
       .object({

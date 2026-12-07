@@ -98,6 +98,8 @@ const required = [
   ["function", "ops", "agent_runs_list", null],
   // 202611040001_audience_selected.sql
   ["column", "placement", "drive_audience_rules", "selected_only"],
+  // 202612080011_attempt_expiry.sql
+  ["function", "student", "expire_attempts", null],
 ];
 
 const missingSql = `

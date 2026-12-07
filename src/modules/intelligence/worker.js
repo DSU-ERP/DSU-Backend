@@ -10,11 +10,13 @@ import { createGitHub } from "./github.js";
 import { createHuggingFace } from "./huggingface.js";
 import { createLeetCode } from "./leetcode.js";
 import { drainQueue, requestFullRecalculation } from "../ranking/service.js";
+import { sweepExpired } from "../students/expiry.js";
 
 const POLL_MS = 5000;
 const MAX_IDLE_MS = 60000;
 const SCHEDULE_MS = 10 * 60 * 1000;
 const MIGRATION_RETRY_MS = 10 * 60 * 1000;
+const EXPIRY_SWEEP_MS = 60 * 1000;
 const STOP_TIMEOUT_MS = 20000;
 
 const jsonLog = (entry) => console.log(JSON.stringify(entry));
@@ -44,6 +46,7 @@ export function createSyncWorker({
   pollMs = POLL_MS,
   scheduleMs = SCHEDULE_MS,
   migrationRetryMs = MIGRATION_RETRY_MS,
+  expirySweepMs = EXPIRY_SWEEP_MS,
 } = {}) {
   const concurrency = Math.min(4, Math.max(1, Number(env.SYNC_WORKER_CONCURRENCY) || 2));
   const intervalHours = Math.min(168, Math.max(1, Number(env.SYNC_INTERVAL_HOURS) || 24));
@@ -85,6 +88,24 @@ export function createSyncWorker({
     }
   }
 
+  // Timed student work (test attempts) whose time ran out is submitted and
+  // graded here as well as lazily by the API. Fails on its own, like ranking.
+  let lastExpirySweep = 0;
+  async function expiryStep() {
+    if (now() - lastExpirySweep < expirySweepMs) return;
+    lastExpirySweep = now();
+    try {
+      const swept = await sweepExpired(pool, {
+        onError: (error, id) => {
+          if (error?.code !== "AI_DEFERRED") log({ event: "expiry_grading_error", id: String(id), code: error?.code || "GRADING_FAILED" });
+        },
+      });
+      if (swept.attempts) log({ event: "expired_work_submitted", ...swept });
+    } catch (error) {
+      if (!isPendingMigration(error)) log({ event: "expiry_sweep_error", code: error?.code || "EXPIRY_SWEEP_ERROR" });
+    }
+  }
+
   async function tick() {
     if (ticking || now() < waitingUntil) return 0;
     ticking = true;
@@ -96,6 +117,7 @@ export function createSyncWorker({
       }
       // While the database is not migrated the sync worker waits quietly; so does ranking.
       rankedLastTick = waitingLogged ? 0 : await rankingStep();
+      if (!waitingLogged) await expiryStep();
       const jobs = await claimJobs(pool, concurrency - inFlight.size, { exceptPlatform: "leetcode" });
       let claimed = jobs.length;
       // LeetCode jobs run as one group so the client batches them into few requests.
