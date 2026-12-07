@@ -100,8 +100,14 @@ export function placementSummary(record) {
     offers = record?.offers || [];
   const results = registrations.flatMap((item) => item.results || []);
   const active = offers.filter((offer) => ["offered", "accepted"].includes(offer.status));
-  const highest = active.length
-    ? Math.max(...active.map((offer) => Number(offer.package_lpa)))
+  // An internship's stored package only stands in for its stipend, so it never
+  // counts as the student's highest package; its stipend is reported instead.
+  const salaried = active.filter((offer) => offer.employment_type !== "internship");
+  const stipends = active
+    .filter((offer) => offer.employment_type === "internship" && offer.stipend_monthly != null)
+    .map((offer) => Number(offer.stipend_monthly));
+  const highest = salaried.length
+    ? Math.max(...salaried.map((offer) => Number(offer.package_lpa)))
     : null;
   return {
     applied: registrations.length,
@@ -118,6 +124,8 @@ export function placementSummary(record) {
     accepted: offers.filter((offer) => offer.status === "accepted").length,
     highestPackage: highest,
     highestCategory: packageCategory(highest),
+    internshipOffers: active.length - salaried.length,
+    highestStipend: stipends.length ? Math.max(...stipends) : null,
   };
 }
 export function registerOpportunityRoutes(api, { pool }) {

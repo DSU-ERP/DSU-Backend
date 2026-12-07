@@ -100,3 +100,25 @@ test("track record summary counts absences, interviews and the highest active of
   assert.equal(summary.highestPackage, 12);
   assert.equal(summary.highestCategory, "super-dream");
 });
+
+test("an internship offer counts as an offer but reports its stipend, not a package", () => {
+  const onlyInternship = placementSummary({
+    registrations: [{ status: "placed", results: [] }],
+    offers: [{ status: "offered", package_lpa: "4.8", employment_type: "internship", stipend_monthly: "40000" }],
+  });
+  assert.equal(onlyInternship.activeOffers, 1);
+  assert.equal(onlyInternship.highestPackage, null);
+  assert.equal(onlyInternship.highestCategory, null);
+  assert.equal(onlyInternship.internshipOffers, 1);
+  assert.equal(onlyInternship.highestStipend, 40000);
+  const both = placementSummary({
+    registrations: [],
+    offers: [
+      { status: "offered", package_lpa: "18", employment_type: "internship", stipend_monthly: "150000" },
+      { status: "accepted", package_lpa: "6", employment_type: "internship-ppo", stipend_monthly: "25000" },
+    ],
+  });
+  assert.equal(both.highestPackage, 6);
+  assert.equal(both.highestCategory, "dream");
+  assert.equal(both.highestStipend, 150000);
+});
