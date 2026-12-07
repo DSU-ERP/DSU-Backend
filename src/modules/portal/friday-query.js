@@ -50,11 +50,14 @@ export function registerFridayQueryRoutes(api, { pool }) {
         try {
           const result = await client.query(`SELECT * FROM (\n${sql}\n) AS friday_result LIMIT ${MAX_ROWS + 1}`);
           const rows = result.rows.slice(0, MAX_ROWS);
+          // The web client expects every backend response wrapped in `data`.
           return {
-            columns: (result.fields ?? []).map((f) => f.name),
-            rows,
-            rowCount: rows.length,
-            truncated: result.rows.length > MAX_ROWS,
+            data: {
+              columns: (result.fields ?? []).map((f) => f.name),
+              rows,
+              rowCount: rows.length,
+              truncated: result.rows.length > MAX_ROWS,
+            },
           };
         } catch (error) {
           const message = MESSAGES[error.code] || String(error.message || "The query failed.").slice(0, 300);

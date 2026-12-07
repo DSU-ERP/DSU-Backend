@@ -43,16 +43,16 @@ test("FRIDAY query runs read-only over the friday views for officers only", { ti
   for (const who of ["full", "standard"]) {
     const res = await ask(who, "SELECT usn, name, cgpa, gender, phone FROM students WHERE batch='2026' AND department='CSE' AND cgpa < 2 ORDER BY usn");
     assert.equal(res.statusCode, 200, res.body);
-    const body = res.json();
+    const body = res.json().data;
     assert.deepEqual(body.columns, ["usn", "name", "cgpa", "gender", "phone"]);
     assert.equal(body.rowCount, 1);
     assert.equal(body.rows[0].usn, "U1");
     assert.equal(body.rows[0].gender, "male");
     assert.equal(body.truncated, false);
   }
-  const other = (await ask("full", "SELECT usn FROM friday.students WHERE gender IS NULL")).json();
+  const other = (await ask("full", "SELECT usn FROM friday.students WHERE gender IS NULL")).json().data;
   assert.deepEqual(other.rows.map((r) => r.usn), ["U3"]);
-  const categories = (await ask("full", "SELECT cgpa_category, count(*)::int n FROM students GROUP BY 1 ORDER BY 1")).json();
+  const categories = (await ask("full", "SELECT cgpa_category, count(*)::int n FROM students GROUP BY 1 ORDER BY 1")).json().data;
   assert.deepEqual(categories.rows, [{ cgpa_category: "advanced", n: 1 }, { cgpa_category: "medium", n: 1 }, { cgpa_category: "needs-improvement", n: 1 }]);
 
   // Base tables, fees, auth data and writes are out of reach.
@@ -64,9 +64,18 @@ test("FRIDAY query runs read-only over the friday views for officers only", { ti
   assert.equal((await ask("full", "DROP TABLE erp.students")).statusCode, 400);
   assert.equal((await db.query("SELECT count(*)::int n FROM erp.students")).rows[0].n, 3);
   // Row cap.
-  const many = (await ask("full", "SELECT g FROM generate_series(1,500) g")).json();
+  const many = (await ask("full", "SELECT g FROM generate_series(1,500) g")).json().data;
   assert.equal(many.rowCount, 200);
   assert.equal(many.truncated, true);
+  // The students list filters by gender (as FRIDAY's find_students calls it).
+  const list = async (gender) => app.inject({ method: "GET", url: `/api/v1/placement/students?batch=2026&gender=${gender}&sort=usn&direction=asc&limit=10`, headers: { authorization: "Bearer full" } });
+  for (const [gender, usns] of [["other", ["U3"]], ["male", ["U1"]], ["female", ["U2"]]]) {
+    const res = await list(gender);
+    assert.equal(res.statusCode, 200, res.body);
+    assert.deepEqual(res.json().data.rows.map((r) => r.usn), usns, gender);
+    assert.equal(res.json().data.pagination.total, usns.length);
+  }
+  assert.equal((await list("x")).statusCode, 400);
   // Students and signed-out users cannot use it.
   assert.equal((await ask("student", "SELECT 1")).statusCode, 403);
   assert.equal((await app.inject({ method: "POST", url: "/api/v1/placement/friday/query", payload: { sql: "SELECT 1" } })).statusCode, 401);
