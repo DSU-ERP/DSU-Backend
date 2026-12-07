@@ -187,3 +187,22 @@ test("a declined or revoked offer returns the registration to selected", { timeo
   assert.equal(await statusOf(noOffer.id), "selected");
   assert.equal(await notices(), quiet);
 });
+
+test("company.save keeps active and contact fields that the update leaves out", { timeout: 180000 }, async (t) => {
+  const { act } = await setup(t);
+  let company = (await act("company.save", { name: "Beta Labs", short_name: "Beta", industry: "Software", website: "https://beta.example",
+    hr_name: "Ravi", hr_email: "hr@beta.example", hr_phone: "+91 90000 00000", active: false })).data;
+  assert.equal(company.active, false);
+  company = (await act("company.save", { id: company.id, revision: company.revision, name: "Beta Labs Pvt" })).data;
+  assert.equal(company.name, "Beta Labs Pvt");
+  assert.equal(company.active, false, "an edit must not reactivate a deactivated company");
+  assert.deepEqual([company.short_name, company.industry, company.website, company.hr_name, company.hr_email, company.hr_phone],
+    ["Beta", "Software", "https://beta.example", "Ravi", "hr@beta.example", "+91 90000 00000"]);
+  company = (await act("company.save", { id: company.id, revision: company.revision, name: "Beta Labs Pvt", active: true, hr_phone: "", website: null })).data;
+  assert.equal(company.active, true);
+  assert.equal(company.hr_phone, null);
+  assert.equal(company.website, null);
+  assert.equal(company.hr_name, "Ravi");
+  const fresh = (await act("company.save", { name: "Gamma" })).data;
+  assert.equal(fresh.active, true, "new companies are active unless told otherwise");
+});
