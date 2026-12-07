@@ -261,3 +261,38 @@ test("deleting a drive closes its open change requests", { timeout: 180000 }, as
   const row = (await db.query("SELECT status,review_comment FROM company.drive_requests WHERE id=$1", [approved])).rows[0];
   assert.deepEqual({ ...row }, { status: "approved", review_comment: "Looks good" });
 });
+
+test("officers and students withdraw under one rule", { timeout: 180000 }, async (t) => {
+  const { db, act, call, students, drive, register, offer, statusOf } = await setup(t);
+  const studentWithdraw = (driveId, who) => call("POST", `/student/opportunities/${driveId}/withdraw`, who, { confirmed: true });
+  // Rule: registered, in-progress or selected, with no offered/accepted offer. Drive status does not matter.
+  const cancelled = await drive({ title: "Cancelled", status: "cancelled" });
+  const mine = await register(cancelled.id, students[0], "in-progress");
+  assert.equal((await studentWithdraw(cancelled.id, "a")).statusCode, 200);
+  assert.equal(await statusOf(mine.id), "withdrawn");
+  const theirs = await register(cancelled.id, students[2], "selected");
+  await act("registration.withdraw", { drive_id: cancelled.id, registration_ids: [theirs.id] });
+  assert.equal(await statusOf(theirs.id), "withdrawn");
+
+  // A selected registration that still holds an active offer (e.g. imported that way) cannot be withdrawn by either path.
+  const offered = await drive({ title: "Offered" });
+  const a = await register(offered.id, students[0], "selected");
+  await offer(a.id, 8, "offered");
+  const officerSide = await register(offered.id, students[3], "selected");
+  await offer(officerSide.id, 8, "accepted");
+  const refused = await studentWithdraw(offered.id, "a");
+  assert.equal(refused.statusCode, 409);
+  assert.equal(await statusOf(a.id), "selected");
+  await act("registration.withdraw", { drive_id: offered.id, registration_ids: [officerSide.id] }, 409);
+  assert.equal(await statusOf(officerSide.id), "selected");
+  // Neither path withdraws a placed, rejected or already withdrawn registration.
+  const done = await drive({ title: "Done" });
+  for (const [i, status] of [[1, "placed"], [4, "rejected"], [5, "withdrawn"]]) {
+    const row = await register(done.id, students[i], status);
+    await act("registration.withdraw", { drive_id: done.id, registration_ids: [row.id] }, 409);
+  }
+  assert.equal((await studentWithdraw(done.id, "b")).statusCode, 409);
+  // The rule is one SQL definition, shared by both paths.
+  const rule = (await db.query("SELECT r.status,placement.withdrawable(r) ok FROM placement.registrations r ORDER BY r.status")).rows;
+  assert.deepEqual(rule.filter((r) => r.ok).map((r) => r.status), []);
+});

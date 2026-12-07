@@ -235,8 +235,10 @@ export function registerOpportunityRoutes(api, { pool }) {
       await client.query(
         "SELECT pg_advisory_xact_lock(hashtext('placement.write'))",
       );
+      // placement.withdrawable is the one withdraw rule, shared with the officer's
+      // registration.withdraw: registered/in-progress/selected and no active offer.
       const { rows } = await client.query(
-        "UPDATE placement.registrations SET status='withdrawn',revision=revision+1,updated_at=now() WHERE drive_id=$1 AND student_id=$2 AND status IN ('registered','in-progress','selected') AND NOT EXISTS(SELECT 1 FROM placement.offers o WHERE o.registration_id=placement.registrations.id AND o.status IN ('offered','accepted')) RETURNING id,status",
+        "UPDATE placement.registrations r SET status='withdrawn',revision=r.revision+1,updated_at=now() WHERE r.drive_id=$1 AND r.student_id=$2 AND placement.withdrawable(r) RETURNING r.id,r.status",
         [id, official.id],
       );
       if (!rows[0])
