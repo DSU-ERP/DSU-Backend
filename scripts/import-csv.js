@@ -6,8 +6,11 @@ import { importStudents } from "../src/modules/imports/importer.js";
 import { processCsv } from "../src/modules/imports/csv.js";
 const folder = process.argv[2];
 const dryRun = process.argv.includes("--dry-run");
+// Students last updated from the placement-cell sheet keep their sheet batch,
+// CGPA, backlogs, email and phone unless this flag is given.
+const replaceSheetValues = process.argv.includes("--replace-sheet-values");
 if (!folder) {
-  console.error("Usage: npm run csv:import -- <directory> [--dry-run]");
+  console.error("Usage: npm run csv:import -- <directory> [--dry-run] [--replace-sheet-values]");
   process.exit(1);
 }
 const pool = dryRun ? null : createPool(process.env.DATABASE_ADMIN_URL);
@@ -37,6 +40,8 @@ try {
         client,
         createReadStream(join(folder, file)),
         batch,
+        null,
+        { replaceSheetValues },
       );
       await client.query("COMMIT");
       console.log(JSON.stringify({ file, ...summary }));
