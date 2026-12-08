@@ -59,6 +59,9 @@ test("a draft freezes the recipients and reports who is left out", { timeout: 18
   assert.equal(c.sample[1].email, "bharath@gmail.com", "falls back to the personal address");
   assert.deepEqual(c.groups, [{ batch: "2026", department: "CSE", count: 2 }]);
   assert.ok(c.expires_at);
+  const reread = (await call("GET", `/${c.id}`)).body.data;
+  assert.deepEqual(reread.sample, c.sample, "the panel re-reads the same preview");
+  assert.deepEqual(reread.groups, c.groups);
   const events = await db.query("SELECT action FROM placement.events WHERE resource_id=$1", [c.id]);
   assert.deepEqual(events.rows.map((r) => r.action), ["mail.draft"]);
 });

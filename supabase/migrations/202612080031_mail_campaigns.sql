@@ -115,6 +115,23 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
   GROUP BY c.id
 $$;
 
+-- A draft as the officer reviews it: the campaign plus the first recipients
+-- and the recipients per batch and department.
+CREATE FUNCTION placement.mail_campaign_preview(target uuid) RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT placement.mail_campaign_view(target) || jsonb_build_object(
+    'sample', (SELECT coalesce(jsonb_agg(x ORDER BY x->>'name', x->>'usn'), '[]') FROM (
+       SELECT jsonb_build_object('name', r.name, 'usn', r.usn, 'email', r.email) x
+       FROM placement.mail_recipients r WHERE r.campaign_id = target AND r.status = 'pending'
+       ORDER BY r.name, r.usn LIMIT 5) s),
+    'groups', (SELECT coalesce(jsonb_agg(g ORDER BY (g->>'count')::int DESC, g->>'batch', g->>'department'), '[]') FROM (
+       SELECT jsonb_build_object('batch', s.source_batch, 'department', s.department_short_name, 'count', count(*)) g
+       FROM placement.mail_recipients r JOIN erp.students s ON s.id = r.student_id
+       WHERE r.campaign_id = target AND r.status = 'pending'
+       GROUP BY s.source_batch, s.department_short_name
+       ORDER BY count(*) DESC LIMIT 12) x))
+$$;
+
 CREATE FUNCTION placement.mail_require_officer() RETURNS uuid
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
@@ -132,7 +149,6 @@ DECLARE
   actor uuid := placement.mail_require_officer();
   campaign uuid;
   total integer; valid integer; kept integer; due integer;
-  result jsonb;
 BEGIN
   IF NOT (filters ?| ARRAY['batches','departments','usns','drive_id']) THEN
     RAISE SQLSTATE 'PT400' USING MESSAGE = 'Choose who receives the email: a batch, departments, a drive or a list of USNs.';
@@ -180,18 +196,7 @@ BEGIN
   INSERT INTO placement.events (actor_id, action, resource_id, details)
   VALUES (actor, 'mail.draft', campaign, jsonb_build_object('recipients', due, 'filters', filters));
 
-  result := placement.mail_campaign_view(campaign);
-  RETURN result || jsonb_build_object(
-    'sample', (SELECT coalesce(jsonb_agg(x ORDER BY x->>'name'), '[]') FROM (
-       SELECT jsonb_build_object('name', r.name, 'usn', r.usn, 'email', r.email) x
-       FROM placement.mail_recipients r WHERE r.campaign_id = campaign AND r.status = 'pending'
-       ORDER BY r.name, r.usn LIMIT 5) s),
-    'groups', (SELECT coalesce(jsonb_agg(g ORDER BY (g->>'count')::int DESC, g->>'batch', g->>'department'), '[]') FROM (
-       SELECT jsonb_build_object('batch', s.source_batch, 'department', s.department_short_name, 'count', count(*)) g
-       FROM placement.mail_recipients r JOIN erp.students s ON s.id = r.student_id
-       WHERE r.campaign_id = campaign AND r.status = 'pending'
-       GROUP BY s.source_batch, s.department_short_name
-       ORDER BY count(*) DESC LIMIT 12) x));
+  RETURN placement.mail_campaign_preview(campaign);
 END $$;
 
 -- Confirm: start sending. Repeating a confirm returns the campaign unchanged.
@@ -271,6 +276,7 @@ DECLARE result jsonb;
 BEGIN
   PERFORM placement.mail_require_officer();
   result := placement.mail_campaign_view(target);
+  IF result->>'status' = 'draft' THEN result := placement.mail_campaign_preview(target); END IF;
   IF result IS NULL THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'That bulk email was not found.'; END IF;
   RETURN result;
 END $$;
@@ -386,7 +392,7 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION placement.mail_cohort(jsonb), placement.mail_render(text, text, text),
-  placement.mail_campaign_view(uuid), placement.mail_require_officer(),
+  placement.mail_campaign_view(uuid), placement.mail_campaign_preview(uuid), placement.mail_require_officer(),
   placement.mail_campaign_create(text, text, jsonb, integer), placement.mail_campaign_confirm(uuid, integer),
   placement.mail_campaign_stop(uuid), placement.mail_campaign_get(uuid), placement.mail_campaign_list(integer),
   placement.mail_claim(integer, integer, integer), placement.mail_result(uuid, uuid, text, text, interval)
