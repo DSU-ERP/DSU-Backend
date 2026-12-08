@@ -22,7 +22,7 @@ export function cleanFridaySql(input) {
 }
 
 const MESSAGES = {
-  "42501": "That object is not available. Query only the friday views: students, offers, drives, companies, registrations, round_results, test_results, points, predictions.",
+  "42501": "That object is not available. Query only the friday views: students, offers, drives, companies, registrations, round_results, test_results, points, predictions, skill_profiles, platform_accounts, platform_metrics, github_stats, leetcode_stats, github_projects.",
   "57014": "The query took too long. Add filters or aggregate instead of returning everything.",
   "25006": "Only read-only queries are allowed.",
 };
