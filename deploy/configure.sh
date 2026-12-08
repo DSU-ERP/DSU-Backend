@@ -167,6 +167,14 @@ SYNC_WORKER_CONCURRENCY=2
 SYNC_INTERVAL_HOURS=24
 RANKING_INTERVAL_HOURS=24
 DSU_ENVIRONMENT=production
+# FRIDAY bulk email: sent by the API worker through the internal mail relay,
+# at most 18 a minute and 700 a day (the relay's other 100 stay for sign-in mail).
+SMTP_HOST=mailrelay
+SMTP_PORT=2525
+SMTP_FROM=$SMTP_ADMIN_EMAIL
+SMTP_FROM_NAME=$SMTP_SENDER_NAME
+MAIL_CAMPAIGN_PER_MINUTE=18
+MAIL_CAMPAIGN_DAILY_LIMIT=700
 EOF
 
 write web <<EOF

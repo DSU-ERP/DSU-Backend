@@ -4,8 +4,9 @@ import { readEnv } from "./config/env.js";
 import { schemaStatus } from "./platform/database/readiness.js";
 import Redis from "ioredis";
 import { createSyncWorker } from "./modules/intelligence/worker.js";
+import { createMailSender } from "./modules/portal/mail-sender.js";
 import { createNewsScheduler } from "./modules/news/scheduler.js";
-let pool, workerPool, redis, app, worker, news;
+let pool, workerPool, redis, app, worker, news, mailer;
 try {
   const env = readEnv();
   pool = createPool(env.DATABASE_URL, env);
@@ -64,6 +65,7 @@ try {
     try {
       // Let in-flight sync jobs finish (bounded) before the pool closes.
       await news?.stop();
+      await mailer?.stop();
       await worker?.stop();
       await workerPool?.end();
       await app.close();
@@ -91,6 +93,9 @@ try {
     });
     worker = createSyncWorker({ pool: workerPool, env });
     worker.start();
+    // Bulk email (FRIDAY): off unless SMTP_HOST and SMTP_FROM are set.
+    mailer = createMailSender({ pool: workerPool, env });
+    mailer?.start();
   }
 } catch (error) {
   console.error(
@@ -103,6 +108,7 @@ try {
         .slice(0, 300),
     }),
   );
+  await mailer?.stop().catch(() => {});
   await worker?.stop().catch(() => {});
   await workerPool?.end().catch(() => {});
   if (app) await app.close();
