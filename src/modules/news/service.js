@@ -18,17 +18,37 @@ export async function expireStale(pool) {
   );
 }
 
-export async function newsState(pool) {
+// Every finished report is kept; officers can open earlier ones from this list.
+export const HISTORY_LIMIT = 60;
+
+/**
+ * The newest finished report (or the one asked for by id), the list of
+ * earlier finished reports, and whether a new one is being made.
+ */
+export async function newsState(pool, { reportId = null } = {}) {
   await expireStale(pool);
   const { rows } = await pool.query(
     `SELECT ${COLUMNS} FROM placement.news_reports
       WHERE id = (SELECT id FROM placement.news_reports WHERE status='ready' ORDER BY finished_at DESC LIMIT 1)
-         OR id = (SELECT id FROM placement.news_reports ORDER BY started_at DESC LIMIT 1)`,
+         OR id = (SELECT id FROM placement.news_reports ORDER BY started_at DESC LIMIT 1)
+         OR (id = $1::uuid AND status='ready')`,
+    [reportId],
   );
   const latest = rows.reduce((a, r) => (!a || r.started_at > a.started_at ? r : a), null);
-  const report = rows.filter((r) => r.status === "ready").sort((a, b) => b.finished_at - a.finished_at)[0] || null;
+  const newest = rows.filter((r) => r.status === "ready").sort((a, b) => b.finished_at - a.finished_at)[0] || null;
+  const chosen = reportId ? rows.find((r) => r.id === reportId && r.status === "ready") || null : null;
+  const history = (
+    await pool.query(
+      `SELECT id, kind, report_date, finished_at, jsonb_array_length(items) AS items
+         FROM placement.news_reports WHERE status='ready'
+        ORDER BY finished_at DESC LIMIT $1`,
+      [HISTORY_LIMIT],
+    )
+  ).rows;
   return {
-    report,
+    report: chosen || newest,
+    latestId: newest?.id ?? null,
+    history,
     running: latest?.status === "running" ? { id: latest.id, startedAt: latest.started_at } : null,
     lastError: latest?.status === "failed" ? latest.error : null,
   };

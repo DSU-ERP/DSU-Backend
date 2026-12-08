@@ -125,3 +125,37 @@ test("News: Placement-Officer only, refresh cooldown, one daily report", { timeo
   assert.equal(clicks[0].id, clicks[1].id);
   await clicks.find((c) => c.started).done;
 });
+
+test("News keeps every finished report: a refresh never replaces the daily one", { timeout: 120000 }, async (t) => {
+  const { db, pool } = await testDatabase();
+  const full = randomUUID();
+  await db.query("INSERT INTO auth.users(id) VALUES($1)", [full]);
+  await db.query("INSERT INTO placement.officers(user_id) VALUES($1)", [full]);
+  const app = await buildApp({ pool, logger: false, env: { SERVICE_TOKEN: "x".repeat(32), OPENROUTER_API_KEY: "k" }, verify: async () => ({ id: full }) });
+  t.after(() => app.close());
+  const get = async (query = "") => {
+    const r = await app.inject({ method: "GET", url: `/api/v1/placement/news${query}`, headers: { authorization: "Bearer full" } });
+    assert.equal(r.statusCode, 200, r.body);
+    return r.json().data;
+  };
+  const deps = { env: { OPENROUTER_API_KEY: "k" }, request: fakeOpenRouter([item()]), now: new Date("2026-12-08T02:00:00Z") };
+  await (await startDaily(pool, deps)).done;
+  const daily = (await get()).report;
+  assert.equal(daily.kind, "daily");
+  // A manual refresh later in the day adds a report; the daily one stays.
+  await db.query("UPDATE placement.news_reports SET finished_at=now()-interval '1 hour'");
+  const manual = await startManual(pool, full, { ...deps, request: fakeOpenRouter([item({ title: "Refreshed" })]) });
+  await manual.done;
+  const state = await get();
+  assert.equal(state.report.kind, "manual", "the newest report is shown first");
+  assert.equal(state.latestId, state.report.id);
+  assert.deepEqual(state.history.map((h) => h.kind), ["manual", "daily"]);
+  assert.equal(state.history[1].items, 1);
+  const earlier = await get(`?report=${daily.id}`);
+  assert.equal(earlier.report.id, daily.id, "an earlier report opens by id");
+  assert.equal(earlier.report.items[0].title, "Smart India Hackathon");
+  assert.equal(earlier.latestId, state.report.id);
+  assert.equal((await get(`?report=${randomUUID()}`)).report.id, state.report.id, "an unknown id shows the newest");
+  const bad = await app.inject({ method: "GET", url: "/api/v1/placement/news?report=x", headers: { authorization: "Bearer full" } });
+  assert.equal(bad.statusCode, 400);
+});

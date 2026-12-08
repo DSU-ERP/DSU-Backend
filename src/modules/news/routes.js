@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { withActor } from "../../integrations/supabase/db.js";
 import { httpError } from "../../platform/http/errors.js";
 import { newsState, startManual } from "./service.js";
@@ -12,8 +13,9 @@ async function assertFullOfficer(pool, actor) {
 
 export function registerNewsRoutes(api, { pool, env, request = fetch }) {
   api.get("/placement/news", async (req) => {
+    const { report } = z.object({ report: z.uuid().optional() }).strict().parse(req.query ?? {});
     await assertFullOfficer(pool, req.actor.id);
-    return { data: { ...(await newsState(pool)), configured: Boolean(env.OPENROUTER_API_KEY) } };
+    return { data: { ...(await newsState(pool, { reportId: report ?? null })), configured: Boolean(env.OPENROUTER_API_KEY) } };
   });
 
   api.post(
