@@ -40,3 +40,6 @@ graphify-out/
 # Local secrets (VPS credentials, keys). Never commit.
 DSU_ERP Cloud On Fire Details.txt
 KEY.txt
+
+# Placement-cell data exports (student personal data). Never commit.
+/Data/
