@@ -33,6 +33,7 @@
     "test:capacity": "node --no-wasm-tier-up scripts/verify-capacity.js",
     "access:officer": "node --env-file-if-exists=.env --env-file-if-exists=.env.operator scripts/grant-placement-officer.js",
     "placement:import": "node --env-file-if-exists=.env --env-file-if-exists=.env.operator scripts/import-placement-records.js",
+    "placement:sheets": "node --env-file-if-exists=.env --env-file-if-exists=.env.operator scripts/import-placement-sheets.js",
     "verify:placement-imports": "node --env-file-if-exists=.env --env-file-if-exists=.env.operator scripts/verify-placement-imports.js",
     "verify:friday-rename": "node --env-file-if-exists=.env --env-file-if-exists=.env.operator scripts/verify-friday-rename.js",
     "access:admin": "node --env-file-if-exists=.env --env-file-if-exists=.env.operator scripts/grant-admin.js",

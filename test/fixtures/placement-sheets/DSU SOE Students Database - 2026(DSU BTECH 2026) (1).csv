@@ -1,0 +1,8 @@
+Sl No,USN,FULL NAME,Gender,StudentE-MAILID,Student CONTACTNO,10th %,12th %,CURRENT CGPA,TOTAL NO OF BACKLOGS,CURRENT BACKLOGS,B.Tech STREAM
+1,1ds22cs001,Asha  Testcase,F,asha.test@example.com,+91 90000 00001,90,88,8.25,1,0,Computer Science & Engineering
+2,1DS22CS002,Bharat Fixture,M,bharat.new@example.org,9000000002,85,80,7.5,,,Computer Science & Engineering
+3,1DS22IS003,Chitra Sample,F,not-an-email,12345,80,75,11,2,1,Information Science & Engineering
+4,1DS22CS009,Dev Synthetic,M,dev.synthetic@example.com,9000000009,70,72,6.9,0,0,Computer Science & Engineering
+5,1DS22ZZ010,Esha Unknown,F,esha@example.com,9000000010,70,70,7.1,0,0,Underwater Basket Weaving
+,,,,,,,,,,,
+6,TOTAL,,,,,,,,,,

@@ -34,6 +34,33 @@ Combined test rankings use the latest completed attempt per tier. Underlying rec
 remain stored. Imported assessment classifications are separate from CGPA categories.
 Refresh retrieves stored observations; it does not scrape GitHub or run tests.
 
+## Placement-cell sheets
+
+The placement cell's CSV exports (per batch: `<year>(DSU BTECH <year>)` student sheet,
+`<year>(Placed Details)`, optional `<year>(Internship offer)`) are imported with:
+
+```powershell
+npm run placement:sheets -- --dir C:/path/to/exports            # dry run, rolled back
+npm run placement:sheets -- --dir C:/path/to/exports --apply    # saves
+```
+
+Files are found by name inside `--dir`; `--batches 2026,2027` (default) chooses the
+batches and `--students|--placed|--interns <batch>=<file>` overrides a file. A missing
+student or Placed Details sheet stops the run. Everything runs in one transaction under
+an advisory lock and prints counts plus unresolved USNs (no other personal data).
+
+It matches students by USN, moves their batch, adds unknown students whose stream maps
+to a known department, updates CGPA/backlogs (blank cells keep stored values) and
+contacts (an official `@dsu.edu.in` email stays; the sheet's goes to `personalEmail`),
+and sets `sheet_synced_at` so ERP CSV imports keep those values. Offers go to one
+completed, unpublished `"<Company> · <ctc> LPA (recorded)"` or `"<Company> · internship
+(recorded)"` drive per company, package and batch; companies match ignoring case, spaces
+and punctuation. Internship offers are monthly stipend x 12 in LPA. Re-runs add nothing
+twice, only move registrations `selected -> placed`, never change declined, revoked,
+accepted or reissued offers, and skip students who already have an officer-recorded
+offer from the same company. With `--apply`, a backup of the rows it can touch and the
+unresolved list are written (mode 0600) to `--report` or `state/placement-sheet-import/`.
+
 ## Access and verification
 
 Only explicitly assigned officers can use the placement RPCs. Private tables are
