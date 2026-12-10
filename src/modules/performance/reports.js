@@ -32,7 +32,7 @@ export async function buildReportData(client, from, today = istToday()) {
      WHERE e.officer_id = ANY($1::uuid[]) AND (
        e.approached_on BETWEEN $2 AND $3 OR e.eff_converted_on BETWEEN $2 AND $3
        OR (e.eff_status = 'rejected' AND e.rejected_on BETWEEN $2 AND $3)
-       OR (e.eff_status IN ('approached','in_talks') AND e.approached_on <= $4))
+       OR (e.eff_status IN ('approached','responded','interested') AND e.approached_on <= $4))
      ORDER BY e.company_name`,
     [ids, from, to, addDays(to, -STALE_OPEN_DAYS)],
   );
@@ -56,7 +56,7 @@ export async function buildReportData(client, from, today = istToday()) {
       converted: mine.filter((r) => r.convertedOn && r.convertedOn >= from && r.convertedOn <= to).map((r) => ({ company: r.company, on: r.convertedOn })),
       lost: mine.filter((r) => r.status === "rejected" && r.rejectedOn >= from && r.rejectedOn <= to).map((r) => ({ company: r.company, reason: r.reason })),
       stale: mine
-        .filter((r) => (r.status === "approached" || r.status === "in_talks") && r.approachedOn <= addDays(to, -STALE_OPEN_DAYS))
+        .filter((r) => ["approached", "responded", "interested"].includes(r.status) && r.approachedOn <= addDays(to, -STALE_OPEN_DAYS))
         .map((r) => ({ company: r.company, status: r.status, approachedOn: r.approachedOn, lastContactOn: r.lastContactOn })),
       missedFollowUps: missed.filter(pick(o.id)).map((f) => ({ company: f.company, dueOn: f.dueOn })),
       upcoming: {
@@ -235,6 +235,11 @@ export function createTeamReportScheduler({ pool, env, request = fetch }) {
   let running = null;
   const tick = async () => {
     const today = istToday();
+    // Follow-up reminders in the officer bell, from 8 AM IST (one per follow-up date).
+    if (istHourNow() >= 8)
+      await workerTransaction(pool, (client) => client.query("SELECT placement.send_outreach_reminders($1)", [today])).catch((error) =>
+        console.error(JSON.stringify({ event: "outreach_reminders_failed", code: error?.code })),
+      );
     // Monday before the hour: wait. Any later day: catch up if the week was missed.
     if (running || (today === weekStart(today) && istHourNow() < hour)) return;
     try {

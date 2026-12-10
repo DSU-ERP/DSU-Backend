@@ -6,7 +6,7 @@ import { addDays, cohortLabel, cohortYear, istToday, period, weekStart } from ".
 
 // Smallest cohort that can be ranked on conversion ratio: 1 of 1 is not 100%.
 export const MIN_COHORT = 3;
-const OPEN = ["approached", "in_talks"];
+export const OPEN = ["approached", "responded", "interested"];
 
 export async function officerAccess(client) {
   return (await client.query("SELECT placement.officer_access() AS access")).rows[0]?.access ?? null;
@@ -22,6 +22,10 @@ const ROW_SQL = `SELECT e.id, e.company_id AS "companyId", e.company_name AS com
   e.approached_on::text AS "approachedOn", e.eff_converted_on::text AS "convertedOn", e.rejected_on::text AS "rejectedOn",
   e.rejection_reason AS "rejectionReason", e.follow_up_on::text AS "followUpOn", e.expected_hiring_on::text AS "expectedHiringOn",
   e.last_contact_on::text AS "lastContactOn", e.first_drive_on::text AS "firstDriveOn", e.notes, e.revision,
+  e.responded_on::text AS "respondedOn", e.interested_on::text AS "interestedOn",
+  e.recruiter_name AS "recruiterName", e.recruiter_role AS "recruiterRole", e.recruiter_email AS "recruiterEmail",
+  e.recruiter_phone AS "recruiterPhone", e.requirements, e.drives,
+  e.company_hr_name AS "companyHrName", e.company_hr_email AS "companyHrEmail", e.company_hr_phone AS "companyHrPhone",
   e.updated_at AS "updatedAt"
   FROM placement.outreach_effective e`;
 
@@ -29,7 +33,7 @@ const ROW_SQL = `SELECT e.id, e.company_id AS "companyId", e.company_name AS com
 export async function outreachRows(client, officerIds, cohort) {
   const { rows } = await client.query(
     `${ROW_SQL} WHERE e.officer_id = ANY($1::uuid[]) AND e.cohort_year = $2
-     ORDER BY CASE WHEN e.eff_status IN ('approached','in_talks') THEN 0 ELSE 1 END, e.follow_up_on NULLS LAST, e.updated_at DESC`,
+     ORDER BY CASE WHEN e.eff_status IN ('approached','responded','interested') THEN 0 ELSE 1 END, e.follow_up_on NULLS LAST, e.updated_at DESC`,
     [officerIds, cohort],
   );
   return rows;
@@ -43,7 +47,7 @@ export async function activity(client, outreachIds, limit = 400) {
   if (!outreachIds.length) return [];
   const { rows } = await client.query(
     `SELECT a.id::text, a.outreach_id AS "outreachId", a.kind, a.on_date::text AS "onDate", a.due_on::text AS "dueOn",
-       a.from_status AS "fromStatus", a.to_status AS "toStatus", a.note, a.created_at AS "createdAt", a.actor_id AS "actorId"
+       a.from_status AS "fromStatus", a.to_status AS "toStatus", a.note, a.channel, a.created_at AS "createdAt", a.actor_id AS "actorId"
      FROM placement.outreach_activity a WHERE a.outreach_id = ANY($1::uuid[]) ORDER BY a.id DESC LIMIT $2`,
     [outreachIds, limit],
   );
@@ -56,7 +60,7 @@ export async function activity(client, outreachIds, limit = 400) {
  * companies approached in the window. Cohort: everything in that academic year.
  */
 export async function metrics(client, officerIds, { from, to, cohort = null }, today) {
-  const empty = () => ({ approached: 0, converted: 0, rejected: 0, pending: 0, cohortConverted: 0, offers: 0, placed: 0, followUpsDue: 0, followUpsMissed: 0 });
+  const empty = () => ({ approached: 0, responded: 0, interested: 0, drives: 0, followUpsOverdue: 0, followUpsPending: 0, converted: 0, rejected: 0, pending: 0, cohortConverted: 0, offers: 0, placed: 0, followUpsDue: 0, followUpsMissed: 0 });
   const out = new Map(officerIds.map((id) => [id, empty()]));
   if (!officerIds.length) return out;
   const set = (rows) => rows.forEach((r) => Object.assign(out.get(r.officer_id) ?? {}, Object.fromEntries(Object.entries(r).filter(([k]) => k !== "officer_id"))));
@@ -67,8 +71,12 @@ export async function metrics(client, officerIds, { from, to, cohort = null }, t
            count(*) FILTER (WHERE approached_on BETWEEN $2 AND $3)::int AS approached,
            count(*) FILTER (WHERE eff_converted_on BETWEEN $2 AND $3)::int AS converted,
            count(*) FILTER (WHERE eff_status = 'rejected' AND rejected_on BETWEEN $2 AND $3)::int AS rejected,
-           count(*) FILTER (WHERE eff_status IN ('approached','in_talks') AND approached_on <= $3)::int AS pending,
-           count(*) FILTER (WHERE approached_on BETWEEN $2 AND $3 AND eff_converted_on <= $4)::int AS "cohortConverted"
+           count(*) FILTER (WHERE eff_status IN ('approached','responded','interested') AND approached_on <= $3)::int AS pending,
+           count(*) FILTER (WHERE approached_on BETWEEN $2 AND $3 AND eff_converted_on <= $4)::int AS "cohortConverted",
+           count(*) FILTER (WHERE approached_on BETWEEN $2 AND $3 AND eff_responded_on <= $4)::int AS responded,
+           count(*) FILTER (WHERE approached_on BETWEEN $2 AND $3 AND eff_interested_on <= $4)::int AS interested,
+           count(*) FILTER (WHERE eff_status IN ('approached','responded','interested') AND follow_up_on < $4)::int AS "followUpsOverdue",
+           count(*) FILTER (WHERE eff_status IN ('approached','responded','interested') AND follow_up_on >= $4)::int AS "followUpsPending"
          FROM placement.outreach_effective WHERE officer_id = ANY($1::uuid[]) GROUP BY officer_id`,
         [officerIds, from, to, today],
       )
@@ -76,10 +84,14 @@ export async function metrics(client, officerIds, { from, to, cohort = null }, t
         `SELECT officer_id, count(*)::int AS approached,
            count(*) FILTER (WHERE eff_status = 'converted')::int AS converted,
            count(*) FILTER (WHERE eff_status = 'rejected')::int AS rejected,
-           count(*) FILTER (WHERE eff_status IN ('approached','in_talks'))::int AS pending,
-           count(*) FILTER (WHERE eff_status = 'converted')::int AS "cohortConverted"
+           count(*) FILTER (WHERE eff_status IN ('approached','responded','interested'))::int AS pending,
+           count(*) FILTER (WHERE eff_status = 'converted')::int AS "cohortConverted",
+           count(*) FILTER (WHERE eff_responded_on IS NOT NULL)::int AS responded,
+           count(*) FILTER (WHERE eff_interested_on IS NOT NULL)::int AS interested,
+           count(*) FILTER (WHERE eff_status IN ('approached','responded','interested') AND follow_up_on < $3)::int AS "followUpsOverdue",
+           count(*) FILTER (WHERE eff_status IN ('approached','responded','interested') AND follow_up_on >= $3)::int AS "followUpsPending"
          FROM placement.outreach_effective WHERE officer_id = ANY($1::uuid[]) AND cohort_year = $2 GROUP BY officer_id`,
-        [officerIds, cohort],
+        [officerIds, cohort, today],
       );
   set(companies.rows);
 
@@ -97,6 +109,17 @@ export async function metrics(client, officerIds, { from, to, cohort = null }, t
         [officerIds, cohort],
       );
   set(offers.rows);
+
+  // Drives for the officer's companies, added after the approach (each drive once).
+  const drives = await client.query(
+    `SELECT e.officer_id, count(DISTINCT d.id)::int AS drives
+     FROM placement.outreach_effective e JOIN placement.outreach_company_drives d ON d.company_id = e.company_id
+       AND d.cohort_year = e.cohort_year AND d.status <> 'cancelled' AND d.created_on >= e.approached_on
+     WHERE e.officer_id = ANY($1::uuid[]) AND ${cohort == null ? "d.created_on BETWEEN $2 AND $3" : "e.cohort_year = $2"}
+     GROUP BY e.officer_id`,
+    cohort == null ? [officerIds, from, to] : [officerIds, cohort],
+  );
+  set(drives.rows);
 
   const follow = await followUps(client, officerIds, from, to, today);
   for (const f of follow) {
@@ -217,6 +240,8 @@ function department(officers, placedDistinct) {
   const sum = (f) => officers.reduce((s, o) => s + f(o.metrics), 0);
   const d = {
     approached: sum((m) => m.approached), converted: sum((m) => m.converted), rejected: sum((m) => m.rejected),
+    responded: sum((m) => m.responded), interested: sum((m) => m.interested), drives: sum((m) => m.drives),
+    followUpsOverdue: sum((m) => m.followUpsOverdue), followUpsPending: sum((m) => m.followUpsPending),
     pending: sum((m) => m.pending), cohortConverted: sum((m) => m.cohortConverted), offers: sum((m) => m.offers),
     placed: placedDistinct, followUpsDue: sum((m) => m.followUpsDue), followUpsMissed: sum((m) => m.followUpsMissed),
   };
@@ -270,7 +295,7 @@ export async function upcoming(client, officerIds, today, days = 21) {
       `SELECT e.id AS "outreachId", e.officer_id AS "officerId", e.company_name AS company, e.follow_up_on::text AS date,
          e.follow_up_on < $2 AS overdue
        FROM placement.outreach_effective e
-       WHERE e.officer_id = ANY($1::uuid[]) AND e.eff_status IN ('approached','in_talks') AND e.follow_up_on <= $3
+       WHERE e.officer_id = ANY($1::uuid[]) AND e.eff_status IN ('approached','responded','interested') AND e.follow_up_on <= $3
        ORDER BY e.follow_up_on`,
       [officerIds, today, until],
     ),
@@ -292,6 +317,20 @@ export async function upcoming(client, officerIds, today, days = 21) {
     ),
   ]);
   return { followUps: follow.rows, hiring: hiring.rows, drives: drives.rows };
+}
+
+/** The officers' companies hiring now: converted, with an upcoming or ongoing drive, and its requirements. */
+export async function hiringNow(client, officerIds) {
+  const { rows } = await client.query(
+    `SELECT d.id AS "driveId", e.id AS "outreachId", e.officer_id AS "officerId", e.company_name AS company, d.title, d.status,
+       d.drive_date::text AS "driveDate", d.registration_deadline::text AS "registrationDeadline", d.package_lpa::float AS "packageLpa",
+       d.branches, d.min_cgpa::float AS "minCgpa", d.max_backlogs AS "maxBacklogs", e.requirements
+     FROM placement.outreach_effective e JOIN placement.outreach_company_drives d ON d.company_id = e.company_id
+       AND d.cohort_year = e.cohort_year AND d.created_on >= e.approached_on AND d.status IN ('upcoming','ongoing')
+     WHERE e.officer_id = ANY($1::uuid[]) ORDER BY d.drive_date NULLS LAST, e.company_name`,
+    [officerIds],
+  );
+  return rows;
 }
 
 /** One officer's own numbers: this week, month and year against the one before. */
@@ -334,11 +373,14 @@ export async function companyChoices(client, officerId, cohort) {
   return rows;
 }
 
+const RECRUITER = [["recruiterName", "recruiter_name"], ["recruiterRole", "recruiter_role"], ["recruiterEmail", "recruiter_email"], ["recruiterPhone", "recruiter_phone"]];
+const STAGE = { approached: 0, responded: 1, interested: 2, converted: 3, rejected: -1 };
+
 const log = (client, row) =>
   client.query(
-    `INSERT INTO placement.outreach_activity(outreach_id, actor_id, kind, on_date, due_on, from_status, to_status, note)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-    [row.id, row.actor, row.kind, row.on, row.due ?? null, row.from ?? null, row.to ?? null, row.note ?? null],
+    `INSERT INTO placement.outreach_activity(outreach_id, actor_id, kind, on_date, due_on, from_status, to_status, note, channel)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [row.id, row.actor, row.kind, row.on, row.due ?? null, row.from ?? null, row.to ?? null, row.note ?? null, row.channel ?? null],
   );
 
 export async function createOutreach(client, actor, access, body, today = istToday()) {
@@ -359,10 +401,14 @@ export async function createOutreach(client, actor, access, body, today = istTod
   );
   if (before.rowCount)
     throw httpError(409, "OUTREACH_ALREADY_HIRING", `This company already has a ${cohortLabel(cohort)} drive, so it cannot be logged as a new approach.`);
+  const status = body.status ?? "approached";
   const inserted = await client.query(
-    `INSERT INTO placement.outreach(company_id, officer_id, cohort_year, status, approached_on, follow_up_on, expected_hiring_on, notes, last_contact_on)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$5) ON CONFLICT (company_id, cohort_year) DO NOTHING RETURNING id`,
-    [body.companyId, officerId, cohort, body.status ?? "approached", approachedOn, body.followUpOn ?? null, body.expectedHiringOn ?? null, body.notes ?? null],
+    `INSERT INTO placement.outreach(company_id, officer_id, cohort_year, status, approached_on, follow_up_on, expected_hiring_on, notes, last_contact_on,
+       responded_on, interested_on, recruiter_name, recruiter_role, recruiter_email, recruiter_phone, requirements)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$5,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT (company_id, cohort_year) DO NOTHING RETURNING id`,
+    [body.companyId, officerId, cohort, status, approachedOn, body.followUpOn ?? null, body.expectedHiringOn ?? null, body.notes ?? null,
+     STAGE[status] >= 1 ? approachedOn : null, STAGE[status] >= 2 ? approachedOn : null,
+     body.recruiterName || null, body.recruiterRole || null, body.recruiterEmail || null, body.recruiterPhone || null, body.requirements || null],
   );
   if (!inserted.rowCount) {
     const owner = (await client.query("SELECT officer_id FROM placement.outreach WHERE company_id = $1 AND cohort_year = $2", [body.companyId, cohort])).rows[0];
@@ -372,7 +418,7 @@ export async function createOutreach(client, actor, access, body, today = istTod
         : `Another officer is already handling this company for ${cohortLabel(cohort)}.`);
   }
   const id = inserted.rows[0].id;
-  await log(client, { id, actor, kind: "created", on: approachedOn, to: body.status ?? "approached", note: body.notes });
+  await log(client, { id, actor, kind: "created", on: approachedOn, to: status, note: body.notes, channel: body.channel });
   if (body.followUpOn) await log(client, { id, actor, kind: "follow_up", on: today, due: body.followUpOn });
   if (body.expectedHiringOn) await log(client, { id, actor, kind: "hiring_date", on: today, due: body.expectedHiringOn });
   return outreachRow(client, id);
@@ -387,7 +433,8 @@ export async function getOutreach(client, actor, access, id) {
 export async function updateOutreach(client, actor, access, id, body, today = istToday()) {
   const current = (await client.query(
     `SELECT id, officer_id, status, revision, notes, rejection_reason, converted_on::text, rejected_on::text,
-       follow_up_on::text, expected_hiring_on::text, last_contact_on::text FROM placement.outreach WHERE id = $1 FOR UPDATE`,
+       follow_up_on::text, expected_hiring_on::text, last_contact_on::text, responded_on::text, interested_on::text,
+       recruiter_name, recruiter_role, recruiter_email, recruiter_phone, requirements FROM placement.outreach WHERE id = $1 FOR UPDATE`,
     [id],
   )).rows[0];
   if (!current || (access !== "full" && current.officer_id !== actor)) throw httpError(404, "OUTREACH_NOT_FOUND", "That outreach entry does not exist.");
@@ -395,7 +442,7 @@ export async function updateOutreach(client, actor, access, id, body, today = is
   const row = { ...current };
   if (body.contacted) {
     row.last_contact_on = today;
-    await log(client, { id, actor, kind: "contact", on: today, note: body.contactNote ?? null });
+    await log(client, { id, actor, kind: "contact", on: today, note: body.contactNote ?? null, channel: body.channel ?? null });
   }
   if (body.status && body.status !== current.status) {
     if (body.status === "rejected" && !body.rejectionReason?.trim())
@@ -404,6 +451,9 @@ export async function updateOutreach(client, actor, access, id, body, today = is
     row.converted_on = body.status === "converted" ? today : null;
     row.rejected_on = body.status === "rejected" ? today : null;
     row.rejection_reason = body.status === "rejected" ? body.rejectionReason.trim() : null;
+    // Reaching a stage records the first day it was reached (earlier stages too).
+    if (STAGE[body.status] >= 1) row.responded_on ??= today;
+    if (STAGE[body.status] >= 2) row.interested_on ??= today;
     if (!OPEN.includes(body.status)) row.follow_up_on = null;
     await log(client, { id, actor, kind: "status", on: today, from: current.status, to: body.status, note: row.rejection_reason });
   } else if (body.rejectionReason !== undefined && current.status === "rejected") {
@@ -420,6 +470,15 @@ export async function updateOutreach(client, actor, access, id, body, today = is
     row.expected_hiring_on = body.expectedHiringOn;
     await log(client, { id, actor, kind: "hiring_date", on: today, due: body.expectedHiringOn });
   }
+  const recruiterChanged = RECRUITER.filter(([k, col]) => body[k] !== undefined && (body[k] || null) !== current[col]);
+  if (recruiterChanged.length) {
+    for (const [k, col] of recruiterChanged) row[col] = body[k] || null;
+    await log(client, { id, actor, kind: "recruiter", on: today, note: [row.recruiter_name, row.recruiter_role].filter(Boolean).join(", ") || null });
+  }
+  if (body.requirements !== undefined && (body.requirements || null) !== current.requirements) {
+    row.requirements = body.requirements || null;
+    await log(client, { id, actor, kind: "requirements", on: today, note: row.requirements });
+  }
   if (body.notes !== undefined && body.notes !== current.notes) {
     row.notes = body.notes;
     await log(client, { id, actor, kind: "note", on: today, note: body.notes });
@@ -433,8 +492,11 @@ export async function updateOutreach(client, actor, access, id, body, today = is
   }
   await client.query(
     `UPDATE placement.outreach SET status=$2, converted_on=$3, rejected_on=$4, rejection_reason=$5, follow_up_on=$6,
-       expected_hiring_on=$7, last_contact_on=$8, notes=$9, officer_id=$10, revision=revision+1, updated_at=now() WHERE id=$1`,
-    [id, row.status, row.converted_on, row.rejected_on, row.rejection_reason, row.follow_up_on, row.expected_hiring_on, row.last_contact_on, row.notes, row.officer_id],
+       expected_hiring_on=$7, last_contact_on=$8, notes=$9, officer_id=$10, responded_on=$11, interested_on=$12,
+       recruiter_name=$13, recruiter_role=$14, recruiter_email=$15, recruiter_phone=$16, requirements=$17,
+       revision=revision+1, updated_at=now() WHERE id=$1`,
+    [id, row.status, row.converted_on, row.rejected_on, row.rejection_reason, row.follow_up_on, row.expected_hiring_on, row.last_contact_on, row.notes, row.officer_id,
+     row.responded_on, row.interested_on, row.recruiter_name, row.recruiter_role, row.recruiter_email, row.recruiter_phone, row.requirements],
   );
   return getOutreach(client, actor, access, id);
 }

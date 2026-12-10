@@ -4,7 +4,7 @@ import { httpError } from "../../platform/http/errors.js";
 import { addDays, cohortLabel, cohortYear, isDay, istToday, weekStart } from "./periods.js";
 import {
   activity, companyChoices, createOutreach, deleteOutreach, getOutreach, officerAccess, officerSummary, outreachRows,
-  people, setTarget, teamView, updateOutreach, upcoming, weeklyTrend, metrics, ratio, targets, achievement,
+  people, setTarget, hiringNow, teamView, updateOutreach, upcoming, weeklyTrend, metrics, ratio, targets, achievement,
 } from "./service.js";
 import { getReport, lastWeek, listReports, startReport } from "./reports.js";
 
@@ -12,6 +12,15 @@ const day = z.string().refine(isDay, "Use a real date (YYYY-MM-DD).");
 const optionalDay = day.nullable().optional();
 const cohort = z.coerce.number().int().min(2000).max(2100);
 const text = (n) => z.string().trim().max(n);
+const channel = z.enum(["call", "email", "meeting", "visit", "message", "other"]);
+const email = z.union([z.literal(""), z.string().trim().max(320).regex(/^[^@\s]+@[^@\s]+$/, "Enter a valid email.")]);
+const recruiter = {
+  recruiterName: text(200).optional(),
+  recruiterRole: text(200).optional(),
+  recruiterEmail: email.optional(),
+  recruiterPhone: text(40).optional(),
+  requirements: text(2000).optional(),
+};
 
 /** Runs fn for a signed-in placement officer; anyone else gets 403. */
 async function asOfficer(pool, actor, fn) {
@@ -51,6 +60,7 @@ export function registerPerformanceRoutes(api, { pool, env, request = fetch }) {
           entries: await outreachRows(client, [actor], year),
           summary: await officerSummary(client, actor, today),
           upcoming: await upcoming(client, [actor], today),
+          hiring: await hiringNow(client, [actor]),
           companies: await companyChoices(client, actor, year),
         };
       }),
@@ -62,7 +72,9 @@ export function registerPerformanceRoutes(api, { pool, env, request = fetch }) {
       .object({
         companyId: z.uuid(),
         cohortYear: cohort.optional(),
-        status: z.enum(["approached", "in_talks"]).optional(),
+        status: z.enum(["approached", "responded", "interested"]).optional(),
+        channel: channel.optional(),
+        ...recruiter,
         approachedOn: day.optional(),
         followUpOn: day.optional(),
         expectedHiringOn: day.optional(),
@@ -86,7 +98,9 @@ export function registerPerformanceRoutes(api, { pool, env, request = fetch }) {
     const body = z
       .object({
         revision: z.number().int().min(1),
-        status: z.enum(["approached", "in_talks", "converted", "rejected"]).optional(),
+        status: z.enum(["approached", "responded", "interested", "converted", "rejected"]).optional(),
+        channel: channel.optional(),
+        ...recruiter,
         rejectionReason: text(500).optional(),
         followUpOn: optionalDay,
         expectedHiringOn: optionalDay,
@@ -116,7 +130,8 @@ export function registerPerformanceRoutes(api, { pool, env, request = fetch }) {
       data: await asChief(pool, req.actor.id, async (client) => {
         const today = istToday();
         const view = await teamView(client, { kind: q.period, day: q.day ?? today, today });
-        return { ...view, today, upcoming: await upcoming(client, view.officers.map((o) => o.id), today) };
+        const ids = view.officers.map((o) => o.id);
+        return { ...view, today, upcoming: await upcoming(client, ids, today), hiring: await hiringNow(client, ids) };
       }),
     };
   });
@@ -145,6 +160,8 @@ export function registerPerformanceRoutes(api, { pool, env, request = fetch }) {
           achievement: achievement(target, yearM),
           trend: await weeklyTrend(client, id, today, 8),
           upcoming: await upcoming(client, [id], today),
+          hiring: await hiringNow(client, [id]),
+          companies: await companyChoices(client, id, year),
           officers: (await people(client)).filter((p) => p.active).map(({ id: pid, name }) => ({ id: pid, name })),
         };
       }),

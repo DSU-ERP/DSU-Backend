@@ -102,10 +102,14 @@ test("Outreach, team view and weekly report", { timeout: 180000 }, async (t) => 
   assert.equal(taken.body.error.code, "OUTREACH_TAKEN");
   assert.doesNotMatch(JSON.stringify(taken.body), /Asha/);
   assert.equal((await call("GET", `placement/outreach/${made.x.id}`, "ravi")).status, 404);
-  assert.equal((await call("POST", `placement/outreach/${made.x.id}`, "ravi", { revision: 1, status: "in_talks" })).status, 404);
+  assert.equal((await call("POST", `placement/outreach/${made.x.id}`, "ravi", { revision: 1, status: "responded" })).status, 404);
 
   // Ravi converts Wave by hand.
-  const wave = (await call("POST", "placement/outreach", "ravi", { companyId: w, status: "in_talks" })).body.data;
+  const wave = (await call("POST", "placement/outreach", "ravi", {
+    companyId: w, status: "interested", channel: "meeting", recruiterName: "Meera", recruiterEmail: "meera@wave.in", requirements: "20 SDE interns",
+  })).body.data;
+  assert.deepEqual([wave.respondedOn, wave.interestedOn, wave.recruiterName, wave.requirements], [today, today, "Meera", "20 SDE interns"]);
+  assert.equal((await call("POST", "placement/outreach", "ravi", { companyId: v, recruiterEmail: "not-an-email" })).status, 400);
   const conv = await call("POST", `placement/outreach/${wave.id}`, "ravi", { revision: 1, status: "converted" });
   assert.equal(conv.status, 200);
   assert.equal(conv.body.data.convertedOn, today);
@@ -118,6 +122,12 @@ test("Outreach, team view and weekly report", { timeout: 180000 }, async (t) => 
   assert.equal(lost.body.data.followUpOn, null);
   assert.ok(lost.body.data.activity.some((a) => a.kind === "contact"));
   assert.equal((await call("POST", `placement/outreach/${made.x.id}`, "asha", { revision: 1, notes: "late" })).status, 409);
+
+  const zr = await call("POST", `placement/outreach/${made.z.id}`, "asha", { revision: 1, status: "responded", contacted: true, channel: "email", recruiterName: "Kiran", recruiterPhone: "99999" });
+  assert.equal(zr.status, 200);
+  assert.equal(zr.body.data.respondedOn, today);
+  assert.ok(zr.body.data.activity.some((a) => a.kind === "contact" && a.channel === "email"));
+  assert.ok(zr.body.data.activity.some((a) => a.kind === "recruiter"));
 
   // A drive for Yotta this cohort converts Asha's entry and credits its offers once per student.
   const drive = (await db.query(
@@ -153,6 +163,9 @@ test("Outreach, team view and weekly report", { timeout: 180000 }, async (t) => 
   assert.equal(mine.summary.year.metrics.converted, 1);
   assert.equal(mine.summary.year.metrics.placed, 2);
   assert.equal(mine.summary.year.metrics.followUpsMissed, 1);
+  assert.deepEqual([mine.summary.year.metrics.responded, mine.summary.year.metrics.interested, mine.summary.year.metrics.drives], [2, 1, 1]);
+  assert.equal(mine.hiring[0].company, "Yotta");
+  assert.equal(mine.hiring[0].packageLpa, 10);
   assert.ok(mine.companies.find((c) => c.id === w).taken);
   assert.ok(!mine.companies.find((c) => c.id === w).mine);
   assert.doesNotMatch(JSON.stringify(mine), /Ravi|ravi@x\.in/);
@@ -177,8 +190,8 @@ test("Outreach, team view and weekly report", { timeout: 180000 }, async (t) => 
   assert.equal(drill.trend.length, 8);
 
   // The Chief can reassign; juniors cannot.
-  assert.equal((await call("POST", `placement/outreach/${made.z.id}`, "asha", { revision: 1, officerId: ravi })).status, 403);
-  assert.equal((await call("POST", `placement/outreach/${made.z.id}`, "chief", { revision: 1, officerId: ravi })).body.data.officerId, ravi);
+  assert.equal((await call("POST", `placement/outreach/${made.z.id}`, "asha", { revision: 2, officerId: ravi })).status, 403);
+  assert.equal((await call("POST", `placement/outreach/${made.z.id}`, "chief", { revision: 2, officerId: ravi })).body.data.officerId, ravi);
 
   // Weekly report for this week: built in the background, analysis only for real officers.
   const started = await call("POST", "placement/team/reports", "chief", { weekStart: today });
@@ -197,6 +210,21 @@ test("Outreach, team view and weekly report", { timeout: 180000 }, async (t) => 
   assert.equal(calls.length, 1);
   const list = (await call("GET", "placement/team/reports", "chief")).body.data;
   assert.equal(list.reports.length, 1);
+
+  // Reminders: one bell notification per due follow-up, never repeated.
+  await db.query("UPDATE placement.outreach SET follow_up_on=$2 WHERE id=$1", [made.z.id, today]);
+  const remind = async () => {
+    const c = await pool.connect();
+    await c.query("BEGIN");
+    await c.query("SELECT set_config('app.sync_worker','on',true)");
+    const n = (await c.query("SELECT placement.send_outreach_reminders($1) AS n", [today])).rows[0].n;
+    await c.query("COMMIT");
+    return n;
+  };
+  assert.equal(await remind(), 1);
+  assert.equal(await remind(), 0);
+  const bell = (await db.query("SELECT recipient, title, href FROM erp.notifications WHERE kind='outreach_follow_up'")).rows;
+  assert.deepEqual(bell, [{ recipient: ravi, title: "Follow up with Zeta", href: "/placement/outreach" }]);
 
   // Mistakes: the owner may remove an entry on the day it was logged.
   assert.equal((await call("POST", `placement/outreach/${made.y.id}/delete`, "ravi", {})).status, 404);
