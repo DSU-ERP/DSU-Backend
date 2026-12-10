@@ -89,6 +89,17 @@ const schema = z
     NEWS_SCHEDULER: blank(z.enum(["on", "off"]).default("on")),
     NEWS_DAILY_HOUR: blank(z.coerce.number().int().min(0).max(23).default(7)),
     NEWS_AI_MODEL: blank(z.string().optional()),
+    // News sources with free accounts: off unless both values are set.
+    ADZUNA_APP_ID: blank(z.string().max(100).optional()),
+    ADZUNA_APP_KEY: blank(z.string().max(200).optional()),
+    CLIST_USERNAME: blank(z.string().max(100).optional()),
+    CLIST_API_KEY: blank(z.string().max(200).optional()),
+    // News inbox: company emails forwarded to this address become openings
+    // for an officer to review. Read-only IMAP; off unless all three are set.
+    NEWS_INBOX_ADDRESS: blank(z.string().email().max(255).optional()),
+    NEWS_INBOX_USER: blank(z.string().max(255).optional()),
+    NEWS_INBOX_PASSWORD: blank(z.string().max(500).optional()),
+    NEWS_INBOX_HOST: blank(z.string().max(255).optional()),
     // Bulk email from FRIDAY goes out through the mail relay (deploy/mailrelay).
     SMTP_HOST: blank(z.string().max(255).optional()),
     SMTP_PORT: blank(z.coerce.number().int().min(1).max(65535).optional()),

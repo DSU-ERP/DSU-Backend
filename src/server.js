@@ -6,7 +6,8 @@ import Redis from "ioredis";
 import { createSyncWorker } from "./modules/intelligence/worker.js";
 import { createMailSender } from "./modules/portal/mail-sender.js";
 import { createNewsScheduler } from "./modules/news/scheduler.js";
-let pool, workerPool, redis, app, worker, news, mailer;
+import { createNewsInbox } from "./modules/news/inbox.js";
+let pool, workerPool, redis, app, worker, news, mailer, inbox;
 try {
   const env = readEnv();
   pool = createPool(env.DATABASE_URL, env);
@@ -65,6 +66,7 @@ try {
     try {
       // Let in-flight sync jobs finish (bounded) before the pool closes.
       await news?.stop();
+      await inbox?.stop();
       await mailer?.stop();
       await worker?.stop();
       await workerPool?.end();
@@ -81,6 +83,9 @@ try {
   if (env.NEWS_SCHEDULER !== "off" && env.NODE_ENV !== "test" && env.OPENROUTER_API_KEY) {
     news = createNewsScheduler({ pool, env });
     news.start();
+    // Company emails forwarded to the News inbox: off unless NEWS_INBOX_* are set.
+    inbox = createNewsInbox({ pool, env });
+    inbox?.start();
   }
   // Platform sync worker (GitHub, Hugging Face). Off with SYNC_WORKER=off.
   if (env.SYNC_WORKER !== "off" && env.NODE_ENV !== "test") {

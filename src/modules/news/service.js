@@ -1,7 +1,8 @@
 // Stores News reports and runs them. A run is started by inserting a 'running'
 // row; the generator then fills it in. Runs left 'running' by a restart are
 // marked failed after STALE_MINUTES so a new one can start.
-import { generateNewsReport, istDate } from "./generator.js";
+import { generateNewsReport, istDate, summarize } from "./generator.js";
+import { collectSources } from "./sources.js";
 
 export const STALE_MINUTES = 10;
 // A manual refresh within this window returns the report already being made
@@ -50,6 +51,7 @@ export async function newsState(pool, { reportId = null } = {}) {
     latestId: newest?.id ?? null,
     history,
     openings: await openings(pool),
+    inbox: (await pool.query("SELECT last_run_at, last_error FROM placement.news_jobs WHERE name='inbox'")).rows[0] ?? null,
     running: latest?.status === "running" ? { id: latest.id, startedAt: latest.started_at } : null,
     lastError: latest?.status === "failed" ? latest.error : null,
   };
@@ -69,7 +71,8 @@ export async function openings(pool) {
   const { rows } = await pool.query(
     `SELECT o.id, o.url, o.title, o.organizer, o.category, o.location, o.mode,
             to_char(o.deadline, 'YYYY-MM-DD') AS deadline, o.eligibility, o.summary,
-            o.first_seen_at, o.last_seen_at, o.times_seen, o.hidden_at IS NOT NULL AS hidden
+            o.first_seen_at, o.last_seen_at, o.times_seen, o.hidden_at IS NOT NULL AS hidden,
+            o.source, o.pending, o.origin
        FROM placement.news_openings o
       WHERE ${OPEN_SQL}
       ORDER BY o.deadline ASC NULLS LAST, o.first_seen_at DESC
@@ -79,50 +82,88 @@ export async function openings(pool) {
   return rows;
 }
 
-/** Hides an opening from the list, or shows it again. Returns false when there is no such opening. */
-export async function setOpeningHidden(pool, id, hidden, actor) {
+/**
+ * Changes how an opening is listed: hidden (true/false) and, for one waiting
+ * for review, approved (listed) or rejected (hidden). False when there is no such opening.
+ */
+export async function reviewOpening(pool, id, { hidden, approve }, actor) {
+  const hide = approve === false ? true : approve === true ? false : hidden;
   const { rowCount } = await pool.query(
     `UPDATE placement.news_openings
-        SET hidden_at = CASE WHEN $2 THEN coalesce(hidden_at, now()) END,
-            hidden_by = CASE WHEN $2 THEN $3::uuid END
+        SET hidden_at = CASE WHEN $2::boolean IS NULL THEN hidden_at WHEN $2 THEN coalesce(hidden_at, now()) END,
+            hidden_by = CASE WHEN $2::boolean IS NULL THEN hidden_by WHEN $2 THEN $3::uuid END,
+            pending = CASE WHEN $4::boolean IS NULL THEN pending ELSE false END
       WHERE id = $1`,
-    [id, hidden, actor],
+    [id, hide ?? null, actor, approve ?? null],
   );
   return rowCount > 0;
+}
+export const setOpeningHidden = (pool, id, hidden, actor) => reviewOpening(pool, id, { hidden }, actor);
+
+/**
+ * Saves openings: a link seen before keeps its row, its details refreshed (a
+ * new value replaces an old one; a missing one keeps the old) and counted as
+ * seen again. An officer adding an opening shows it again if it was hidden;
+ * one from an email waits for review unless it was already listed.
+ * Returns how many openings are new.
+ */
+export async function saveOpenings(pool, items, { source = "web", pending = false, origin = null, addedBy = null, reportId = null } = {}) {
+  if (!items.length) return 0;
+  const rows = items.map((i) => ({ ...i, source: i.source || source, company_id: i.company_id ?? null }));
+  const { rows: saved } = await pool.query(
+    `INSERT INTO placement.news_openings AS o
+       (url, title, organizer, category, location, mode, deadline, eligibility, summary, first_report_id,
+        source, pending, origin, added_by, company_id)
+     SELECT i.url, i.title, i.organizer, i.category, i.location, i.mode, i.deadline::date, i.eligibility, coalesce(i.summary, ''), $2::uuid,
+            i.source, $3, $4, $5::uuid, i.company_id
+       FROM jsonb_to_recordset($1::jsonb) AS i(
+         title text, organizer text, category text, location text, mode text, deadline text,
+         eligibility text, summary text, url text, source text, company_id uuid)
+     ON CONFLICT (url) DO UPDATE SET
+       title = EXCLUDED.title,
+       organizer = coalesce(EXCLUDED.organizer, o.organizer),
+       category = EXCLUDED.category,
+       location = coalesce(EXCLUDED.location, o.location),
+       mode = CASE WHEN EXCLUDED.mode = 'unknown' THEN o.mode ELSE EXCLUDED.mode END,
+       deadline = coalesce(EXCLUDED.deadline, o.deadline),
+       eligibility = coalesce(EXCLUDED.eligibility, o.eligibility),
+       summary = CASE WHEN EXCLUDED.summary = '' THEN o.summary ELSE EXCLUDED.summary END,
+       company_id = coalesce(o.company_id, EXCLUDED.company_id),
+       pending = o.pending AND EXCLUDED.pending,
+       hidden_at = CASE WHEN EXCLUDED.source = 'officer' THEN NULL ELSE o.hidden_at END,
+       hidden_by = CASE WHEN EXCLUDED.source = 'officer' THEN NULL ELSE o.hidden_by END,
+       last_seen_at = now(),
+       times_seen = o.times_seen + 1
+     RETURNING (xmax = 0) AS inserted`,
+    [JSON.stringify(rows), reportId, pending, origin, addedBy],
+  );
+  return saved.filter((r) => r.inserted).length;
 }
 
 async function run(pool, id, deps) {
   try {
     // Each run continues the rotation of searches from where the last one stopped.
     const { rows } = await pool.query("SELECT count(*)::int AS n FROM placement.news_reports WHERE id <> $1", [id]);
-    const result = await generateNewsReport({ ...deps, rotation: deps.rotation ?? rows[0].n });
-    // The report and its openings are saved together. A link seen before
-    // keeps its row: its details are refreshed (a new value replaces an old
-    // one; a missing one keeps the old) and it counts as seen again.
-    await pool.query(
-      `WITH report AS (
-         UPDATE placement.news_reports SET status='ready', finished_at=now(), summary=$2, items=$3::jsonb, sources=$4::jsonb, cost_usd=$5
-          WHERE id=$1 AND status='running' RETURNING id
-       )
-       INSERT INTO placement.news_openings AS o
-         (url, title, organizer, category, location, mode, deadline, eligibility, summary, first_report_id)
-       SELECT i.url, i.title, i.organizer, i.category, i.location, i.mode, i.deadline::date, i.eligibility, i.summary, report.id
-         FROM report CROSS JOIN LATERAL jsonb_to_recordset($3::jsonb) AS i(
-           title text, organizer text, category text, location text, mode text,
-           deadline text, eligibility text, summary text, url text)
-       ON CONFLICT (url) DO UPDATE SET
-         title = EXCLUDED.title,
-         organizer = coalesce(EXCLUDED.organizer, o.organizer),
-         category = EXCLUDED.category,
-         location = coalesce(EXCLUDED.location, o.location),
-         mode = CASE WHEN EXCLUDED.mode = 'unknown' THEN o.mode ELSE EXCLUDED.mode END,
-         deadline = coalesce(EXCLUDED.deadline, o.deadline),
-         eligibility = coalesce(EXCLUDED.eligibility, o.eligibility),
-         summary = CASE WHEN EXCLUDED.summary = '' THEN o.summary ELSE EXCLUDED.summary END,
-         last_seen_at = now(),
-         times_seen = o.times_seen + 1`,
-      [id, result.summary, JSON.stringify(result.items), JSON.stringify(result.sources), result.cost.toFixed(5)],
+    const [web, structured] = await Promise.allSettled([
+      generateNewsReport({ ...deps, rotation: deps.rotation ?? rows[0].n }),
+      (deps.collectSources ?? collectSources)(pool, deps),
+    ]);
+    const sources = structured.status === "fulfilled" ? structured.value : { items: [], failed: ["sources"] };
+    if (web.status === "rejected" && !sources.items.length) throw web.reason;
+    const found = web.status === "fulfilled" ? web.value : { items: [], sources: [], cost: 0 };
+    const seen = new Set(found.items.map((i) => i.url));
+    const items = [...found.items.map((i) => ({ ...i, source: "web" })), ...sources.items.filter((i) => !seen.has(i.url) && seen.add(i.url))];
+    const notes = [];
+    if (web.status === "rejected") notes.push("The web search failed this time; only job boards and contest lists were read.");
+    else if (/searches failed/.test(found.summary)) notes.push(found.summary.slice(found.summary.indexOf(".") + 2));
+    if (sources.failed?.length) notes.push(`Not reachable this time: ${sources.failed.join(", ")}.`);
+    const summary = [summarize(items), ...notes].join(" ");
+    const updated = await pool.query(
+      `UPDATE placement.news_reports SET status='ready', finished_at=now(), summary=$2, items=$3::jsonb, sources=$4::jsonb, cost_usd=$5
+        WHERE id=$1 AND status='running' RETURNING id`,
+      [id, summary, JSON.stringify(items), JSON.stringify(found.sources), found.cost.toFixed(5)],
     );
+    if (updated.rows.length) await saveOpenings(pool, items, { reportId: id });
   } catch (error) {
     const message = String(error?.message || "The report could not be made.").slice(0, 300);
     await pool
