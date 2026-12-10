@@ -89,6 +89,10 @@ const schema = z
     NEWS_SCHEDULER: blank(z.enum(["on", "off"]).default("on")),
     NEWS_DAILY_HOUR: blank(z.coerce.number().int().min(0).max(23).default(7)),
     NEWS_AI_MODEL: blank(z.string().optional()),
+    // Weekly team report for the Chief Placement Officer (Mondays, IST).
+    TEAM_REPORTS: blank(z.enum(["on", "off"]).default("on")),
+    TEAM_REPORT_HOUR: blank(z.coerce.number().int().min(0).max(23).default(7)),
+    TEAM_REPORT_MODEL: blank(z.string().optional()),
     // News sources with free accounts: off unless both values are set.
     ADZUNA_APP_ID: blank(z.string().max(100).optional()),
     ADZUNA_APP_KEY: blank(z.string().max(200).optional()),

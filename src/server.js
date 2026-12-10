@@ -7,7 +7,8 @@ import { createSyncWorker } from "./modules/intelligence/worker.js";
 import { createMailSender } from "./modules/portal/mail-sender.js";
 import { createNewsScheduler } from "./modules/news/scheduler.js";
 import { createNewsInbox } from "./modules/news/inbox.js";
-let pool, workerPool, redis, app, worker, news, mailer, inbox;
+import { createTeamReportScheduler } from "./modules/performance/reports.js";
+let pool, workerPool, redis, app, worker, news, mailer, inbox, teamReports;
 try {
   const env = readEnv();
   pool = createPool(env.DATABASE_URL, env);
@@ -67,6 +68,7 @@ try {
       // Let in-flight sync jobs finish (bounded) before the pool closes.
       await news?.stop();
       await inbox?.stop();
+      await teamReports?.stop();
       await mailer?.stop();
       await worker?.stop();
       await workerPool?.end();
@@ -86,6 +88,11 @@ try {
     // Company emails forwarded to the News inbox: off unless NEWS_INBOX_* are set.
     inbox = createNewsInbox({ pool, env });
     inbox?.start();
+  }
+  // Weekly team report for the Chief Placement Officer. Off with TEAM_REPORTS=off.
+  if (env.TEAM_REPORTS !== "off" && env.NODE_ENV !== "test") {
+    teamReports = createTeamReportScheduler({ pool, env });
+    teamReports.start();
   }
   // Platform sync worker (GitHub, Hugging Face). Off with SYNC_WORKER=off.
   if (env.SYNC_WORKER !== "off" && env.NODE_ENV !== "test") {

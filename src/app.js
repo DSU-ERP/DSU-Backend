@@ -17,6 +17,7 @@ import {registerRegistrationRoutes} from './modules/students/registration.js';
 import { registerCampusRoutes } from "./modules/campus/routes.js";
 import { registerPortalRoutes } from "./modules/portal/routes.js";
 import { registerNewsRoutes } from "./modules/news/routes.js";
+import { registerPerformanceRoutes } from "./modules/performance/routes.js";
 import { registerFridayQueryRoutes } from "./modules/portal/friday-query.js";
 import { registerMailCampaignRoutes } from "./modules/portal/mail-campaigns.js";
 import { registerStudentRoutes } from "./modules/students/routes.js";
@@ -278,6 +279,8 @@ export async function buildApp({
     registerCampusRoutes(api, { pool });
     registerPortalRoutes(api, { pool });
     registerNewsRoutes(api, { pool, env, request: newsRequest });
+    // Officer outreach log; team performance and weekly reports for the Chief.
+    registerPerformanceRoutes(api, { pool, env, request: newsRequest });
     registerFridayQueryRoutes(api, { pool });
     registerMailCampaignRoutes(api, { pool });
     registerStudentRoutes(api, { pool, generate, env, research, storage });
