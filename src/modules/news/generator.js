@@ -8,23 +8,55 @@ import { plainText } from "../research/web-search.js";
 export const CATEGORIES = ["job", "internship", "hackathon", "coding_contest", "fellowship", "scholarship", "program", "other"];
 const MODES = ["online", "onsite", "hybrid", "unknown"];
 
-const SEARCHES = [
-  {
-    id: "jobs",
-    max_results: 10,
-    ask: "currently open full-time jobs (entry level, freshers, graduate engineer trainee) and internships for B.E./B.Tech engineering students and fresh graduates, especially software, data, AI, electronics, mechanical and civil roles",
-  },
+// Every run asks the two standing searches plus a rotating slice of the
+// narrower ones, so successive runs cover different fields and cities and the
+// saved list of openings (placement.news_openings) keeps growing.
+const CORE = [
   {
     id: "contests",
     max_results: 10,
-    ask: "hackathons, coding competitions, programming contests, CTFs and design or innovation challenges that engineering students can register for now",
+    ask: "hackathons, coding competitions, programming contests, CTFs and design or innovation challenges that engineering students in India can register for now (for example on Unstop, Devfolio, MLH, Codeforces, CodeChef, LeetCode or HackerEarth)",
   },
   {
     id: "programs",
-    max_results: 8,
-    ask: "fellowships, scholarships, research internships, open-source programs (such as GSoC or LFX) and student ambassador or campus programs open to engineering students",
+    max_results: 10,
+    ask: "fellowships, scholarships, research internships, open-source programs (such as GSoC, LFX or Outreachy) and student ambassador or campus programs open to engineering students in India",
   },
 ];
+const FIELDS = [
+  "software developer, software engineer and SDE roles for freshers",
+  "data analyst, data science, machine learning and AI roles for freshers",
+  "electronics, VLSI, embedded systems and semiconductor roles for freshers",
+  "mechanical, automobile, manufacturing and production engineer trainee roles",
+  "civil, construction, structural and infrastructure engineer trainee roles",
+  "electrical, power and renewable energy engineer trainee roles",
+  "cybersecurity, cloud, DevOps and networking roles for freshers",
+  "internships (summer, winter or six-month) for B.E./B.Tech students",
+];
+const PLACES = ["Bengaluru", "Hyderabad", "Pune", "Chennai", "Delhi NCR (Gurugram, Noida)", "Mumbai", "Kolkata, Ahmedabad or Kochi", "remote / work from home"];
+// Searches that are not about one field and city.
+const EXTRA = [
+  "government and PSU recruitment for engineering graduates (through GATE or direct graduate engineer trainee / apprentice notifications, NATS apprenticeships, ISRO, DRDO, BEL, BHEL, NTPC and similar)",
+  "graduate engineer trainee, campus hiring and off-campus drives for the 2026 and 2027 B.E./B.Tech batches announced by large Indian and multinational companies",
+  "research internships and project internships for engineering students at IITs, IISc, NITs, DRDO, ISRO and national labs, and government internship schemes such as AICTE internships and the PM Internship Scheme",
+  "startups in India hiring fresher engineers and engineering interns",
+];
+export const ROTATING = [
+  ...EXTRA,
+  ...FIELDS.map((field, i) => `currently open ${field} in ${PLACES[i % PLACES.length]}, India`),
+  ...FIELDS.map((field, i) => `currently open ${field} in ${PLACES[(i + 4) % PLACES.length]}, India`),
+];
+export const ROTATING_PER_RUN = 8;
+export const SEARCHES_PER_RUN = CORE.length + ROTATING_PER_RUN;
+// At most this many searches are sent to the provider at once.
+const PARALLEL = 4;
+
+/** The searches for run number `rotation` (0, 1, 2, ...): the core ones and the next slice of the rotating ones. */
+export function searchesFor(rotation = 0) {
+  const start = (Math.abs(Math.trunc(rotation)) * ROTATING_PER_RUN) % ROTATING.length;
+  const slice = Array.from({ length: ROTATING_PER_RUN }, (_, i) => ROTATING[(start + i) % ROTATING.length]);
+  return [...CORE, ...slice.map((ask, i) => ({ id: `r${(start + i) % ROTATING.length}`, max_results: 10, ask }))];
+}
 
 const nullableString = (max) => ({ type: ["string", "null"], maxLength: max });
 const SCHEMA = {
@@ -100,7 +132,10 @@ export function cleanItems(raw, allowed, today) {
     const title = plainText(item.title, 200);
     if (!title) continue;
     // Keep the date part; models sometimes add a time ("2026-12-06T23:59+05:30").
-    const deadline = /^\d{4}-\d{2}-\d{2}(?:$|[T ])/.test(item.deadline || "") ? item.deadline.slice(0, 10) : null;
+    let deadline = /^\d{4}-\d{2}-\d{2}(?:$|[T ])/.test(item.deadline || "") ? item.deadline.slice(0, 10) : null;
+    // A date that does not exist (2027-02-30) counts as no deadline.
+    const parsed = deadline ? new Date(`${deadline}T00:00:00Z`) : null;
+    if (parsed && (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== deadline)) deadline = null;
     if (deadline && deadline < today) continue;
     out.push({
       title,
@@ -173,10 +208,22 @@ async function searchOnce(search, { env, request, today }) {
  * Runs every search and merges the results. Throws only when every search
  * failed; one failed search leaves the others in the report.
  */
-export async function generateNewsReport({ env, request = fetch, now = new Date() }) {
+export async function generateNewsReport({ env, request = fetch, now = new Date(), rotation = 0 }) {
   if (!env.OPENROUTER_API_KEY) throw new Error("The AI model is not configured on this server.");
   const today = istDate(now);
-  const settled = await Promise.allSettled(SEARCHES.map((s) => searchOnce(s, { env, request, today })));
+  const searches = searchesFor(rotation);
+  const settled = new Array(searches.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < searches.length) {
+      const i = next++;
+      settled[i] = await searchOnce(searches[i], { env, request, today }).then(
+        (value) => ({ status: "fulfilled", value }),
+        (reason) => ({ status: "rejected", reason }),
+      );
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, searches.length) }, worker));
   const ok = settled.filter((s) => s.status === "fulfilled").map((s) => s.value);
   if (!ok.length) throw settled[0].reason;
   const seen = new Set();
@@ -185,7 +232,7 @@ export async function generateNewsReport({ env, request = fetch, now = new Date(
     for (const item of list) if (!seen.has(item.url)) { seen.add(item.url); items.push(item); }
   items.sort((a, b) => (a.deadline || "9999").localeCompare(b.deadline || "9999"));
   const sourceSeen = new Set();
-  const sources = ok.flatMap((r) => r.sources).filter((s) => !sourceSeen.has(s.url) && sourceSeen.add(s.url)).slice(0, 40);
+  const sources = ok.flatMap((r) => r.sources).filter((s) => !sourceSeen.has(s.url) && sourceSeen.add(s.url)).slice(0, 80);
   const partial = settled.length - ok.length;
   return {
     items,

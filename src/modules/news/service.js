@@ -49,17 +49,78 @@ export async function newsState(pool, { reportId = null } = {}) {
     report: chosen || newest,
     latestId: newest?.id ?? null,
     history,
+    openings: await openings(pool),
     running: latest?.status === "running" ? { id: latest.id, startedAt: latest.started_at } : null,
     lastError: latest?.status === "failed" ? latest.error : null,
   };
 }
 
+// An opening that lists no deadline stays on the list this long after a
+// search last found it.
+export const UNDATED_DAYS = 30;
+// The most openings one page load returns.
+export const OPENINGS_LIMIT = 600;
+
+const OPEN_SQL = `(o.deadline >= (now() AT TIME ZONE 'Asia/Kolkata')::date
+     OR (o.deadline IS NULL AND o.last_seen_at > now() - make_interval(days => ${UNDATED_DAYS})))`;
+
+/** Openings that are still open (hidden ones included, flagged), soonest deadline first. */
+export async function openings(pool) {
+  const { rows } = await pool.query(
+    `SELECT o.id, o.url, o.title, o.organizer, o.category, o.location, o.mode,
+            to_char(o.deadline, 'YYYY-MM-DD') AS deadline, o.eligibility, o.summary,
+            o.first_seen_at, o.last_seen_at, o.times_seen, o.hidden_at IS NOT NULL AS hidden
+       FROM placement.news_openings o
+      WHERE ${OPEN_SQL}
+      ORDER BY o.deadline ASC NULLS LAST, o.first_seen_at DESC
+      LIMIT $1`,
+    [OPENINGS_LIMIT],
+  );
+  return rows;
+}
+
+/** Hides an opening from the list, or shows it again. Returns false when there is no such opening. */
+export async function setOpeningHidden(pool, id, hidden, actor) {
+  const { rowCount } = await pool.query(
+    `UPDATE placement.news_openings
+        SET hidden_at = CASE WHEN $2 THEN coalesce(hidden_at, now()) END,
+            hidden_by = CASE WHEN $2 THEN $3::uuid END
+      WHERE id = $1`,
+    [id, hidden, actor],
+  );
+  return rowCount > 0;
+}
+
 async function run(pool, id, deps) {
   try {
-    const result = await generateNewsReport(deps);
+    // Each run continues the rotation of searches from where the last one stopped.
+    const { rows } = await pool.query("SELECT count(*)::int AS n FROM placement.news_reports WHERE id <> $1", [id]);
+    const result = await generateNewsReport({ ...deps, rotation: deps.rotation ?? rows[0].n });
+    // The report and its openings are saved together. A link seen before
+    // keeps its row: its details are refreshed (a new value replaces an old
+    // one; a missing one keeps the old) and it counts as seen again.
     await pool.query(
-      `UPDATE placement.news_reports SET status='ready', finished_at=now(), summary=$2, items=$3::jsonb, sources=$4::jsonb, cost_usd=$5
-        WHERE id=$1 AND status='running'`,
+      `WITH report AS (
+         UPDATE placement.news_reports SET status='ready', finished_at=now(), summary=$2, items=$3::jsonb, sources=$4::jsonb, cost_usd=$5
+          WHERE id=$1 AND status='running' RETURNING id
+       )
+       INSERT INTO placement.news_openings AS o
+         (url, title, organizer, category, location, mode, deadline, eligibility, summary, first_report_id)
+       SELECT i.url, i.title, i.organizer, i.category, i.location, i.mode, i.deadline::date, i.eligibility, i.summary, report.id
+         FROM report CROSS JOIN LATERAL jsonb_to_recordset($3::jsonb) AS i(
+           title text, organizer text, category text, location text, mode text,
+           deadline text, eligibility text, summary text, url text)
+       ON CONFLICT (url) DO UPDATE SET
+         title = EXCLUDED.title,
+         organizer = coalesce(EXCLUDED.organizer, o.organizer),
+         category = EXCLUDED.category,
+         location = coalesce(EXCLUDED.location, o.location),
+         mode = CASE WHEN EXCLUDED.mode = 'unknown' THEN o.mode ELSE EXCLUDED.mode END,
+         deadline = coalesce(EXCLUDED.deadline, o.deadline),
+         eligibility = coalesce(EXCLUDED.eligibility, o.eligibility),
+         summary = CASE WHEN EXCLUDED.summary = '' THEN o.summary ELSE EXCLUDED.summary END,
+         last_seen_at = now(),
+         times_seen = o.times_seen + 1`,
       [id, result.summary, JSON.stringify(result.items), JSON.stringify(result.sources), result.cost.toFixed(5)],
     );
   } catch (error) {

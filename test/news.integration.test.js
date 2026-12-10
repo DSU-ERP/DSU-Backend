@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { buildApp } from "../src/app.js";
 import { testDatabase } from "./helpers/database.js";
-import { allowedLinks, cleanItems, generateNewsReport, normalizeUrl } from "../src/modules/news/generator.js";
-import { startDaily, startManual } from "../src/modules/news/service.js";
+import { SEARCHES_PER_RUN, allowedLinks, cleanItems, generateNewsReport, normalizeUrl, searchesFor } from "../src/modules/news/generator.js";
+import { UNDATED_DAYS, startDaily, startManual } from "../src/modules/news/service.js";
 
 const item = (over = {}) => ({
   title: "Smart India Hackathon", organizer: "AICTE", category: "hackathon", location: "India", mode: "hybrid",
@@ -51,15 +51,15 @@ test("links: only pages the search returned, or links printed inside them", () =
 test("report: merges searches, removes duplicates, survives one failed search", async () => {
   const calls = [];
   const report = await generateNewsReport({ env: { OPENROUTER_API_KEY: "k" }, request: fakeOpenRouter([item()], { calls }) });
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, SEARCHES_PER_RUN);
   assert.ok(calls.every((c) => c.plugins[0].id === "web"));
   assert.equal(report.items.length, 1);
   assert.match(report.summary, /1 open opportunity: 1 hackathons/);
-  assert.equal(report.cost.toFixed(3), "0.012");
+  assert.equal(report.cost.toFixed(3), (0.004 * SEARCHES_PER_RUN).toFixed(3));
   let n = 0;
   const flaky = async (...args) => (n++ === 0 ? new Response("{}", { status: 500 }) : fakeOpenRouter()(...args));
   const partial = await generateNewsReport({ env: { OPENROUTER_API_KEY: "k" }, request: flaky });
-  assert.match(partial.summary, /1 of 3 searches failed/);
+  assert.match(partial.summary, new RegExp(`1 of ${SEARCHES_PER_RUN} searches failed`));
   await assert.rejects(generateNewsReport({ env: { OPENROUTER_API_KEY: "k" }, request: fakeOpenRouter([], { status: 401 }) }), /HTTP 401/);
 });
 
@@ -94,12 +94,12 @@ test("News: Placement-Officer only, refresh cooldown, one daily report", { timeo
   const state = (await call("GET", "placement/news", "full")).json().data;
   assert.equal(state.report.items[0].url, "https://sih.gov.in/apply");
   assert.equal(state.report.kind, "manual");
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, SEARCHES_PER_RUN);
 
   // A second click inside the cooldown reuses the fresh report.
   const again = (await call("POST", "placement/news/refresh", "full")).json().data;
   assert.equal(again.started, false);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, SEARCHES_PER_RUN);
 
   // Two instances racing for the daily report: only one runs it.
   const deps = { env: { OPENROUTER_API_KEY: "k" }, request: fakeOpenRouter() };
@@ -158,4 +158,66 @@ test("News keeps every finished report: a refresh never replaces the daily one",
   assert.equal((await get(`?report=${randomUUID()}`)).report.id, state.report.id, "an unknown id shows the newest");
   const bad = await app.inject({ method: "GET", url: "/api/v1/placement/news?report=x", headers: { authorization: "Bearer full" } });
   assert.equal(bad.statusCode, 400);
+});
+
+test("searches rotate: each run asks the standing searches and a new slice of the others", () => {
+  const [a, b] = [searchesFor(0), searchesFor(1)];
+  assert.equal(a.length, SEARCHES_PER_RUN);
+  assert.deepEqual(a.slice(0, 2).map((s) => s.id), ["contests", "programs"]);
+  assert.deepEqual(b.slice(0, 2).map((s) => s.id), ["contests", "programs"]);
+  const rest = (list) => new Set(list.slice(2).map((s) => s.id));
+  assert.equal([...rest(a)].filter((id) => rest(b).has(id)).length, 0, "the next run searches other fields and cities");
+  assert.ok(cleanItems([item({ deadline: "2099-02-30" })], new Set(["https://sih.gov.in/apply"]), "2026-01-01")[0].deadline === null);
+});
+
+test("News openings build up across runs, stay until they close, and can be hidden", { timeout: 120000 }, async (t) => {
+  const { db, pool } = await testDatabase();
+  const full = randomUUID(), standard = randomUUID();
+  await db.query("INSERT INTO auth.users(id) VALUES($1),($2)", [full, standard]);
+  await db.query("INSERT INTO placement.officers(user_id) VALUES($1)", [full]);
+  await db.query("INSERT INTO placement.officers(user_id,access) VALUES($1,'standard')", [standard]);
+  const app = await buildApp({
+    pool, logger: false, env: { SERVICE_TOKEN: "x".repeat(32), OPENROUTER_API_KEY: "k" },
+    verify: async (token) => ({ id: { full, standard }[token] }),
+  });
+  t.after(() => app.close());
+  const call = (method, url, who = "full", payload) =>
+    app.inject({ method, url: `/api/v1/${url}`, headers: { authorization: `Bearer ${who}` }, ...(payload ? { payload } : {}) });
+  const open = async () => (await call("GET", "placement/news")).json().data.openings;
+  const links = [
+    { type: "url_citation", url_citation: { url: "https://a.example/job", title: "A", content: "https://b.example/intern https://c.example/old" } },
+  ];
+  const fake = (items) => async () => Response.json({ choices: [{ message: { content: JSON.stringify({ items }), annotations: links } }], usage: { cost: 0 } });
+  const job = item({ title: "Graduate Engineer Trainee", category: "job", url: "https://a.example/job", deadline: null, organizer: "Acme" });
+  const intern = item({ title: "Summer Intern", category: "internship", url: "https://b.example/intern", deadline: "2099-05-01" });
+
+  // Day 1 finds the job; day 2 finds the internship and the job again without an organizer.
+  await (await startDaily(pool, { env: { OPENROUTER_API_KEY: "k" }, request: fake([job]), now: new Date("2026-12-10T02:00:00Z") })).done;
+  await (await startDaily(pool, { env: { OPENROUTER_API_KEY: "k" }, request: fake([intern, { ...job, organizer: null, summary: "Updated." }]), now: new Date("2026-12-11T02:00:00Z") })).done;
+  let list = await open();
+  assert.deepEqual(list.map((o) => o.title), ["Summer Intern", "Graduate Engineer Trainee"], "soonest deadline first, undated last");
+  const saved = list[1];
+  assert.equal(saved.times_seen, 2);
+  assert.equal(saved.organizer, "Acme", "a missing value keeps the one found before");
+  assert.equal(saved.summary, "Updated.");
+  assert.equal(list[0].deadline, "2099-05-01");
+
+  // Closed or long-unseen openings leave the list; the rows stay.
+  await db.query("INSERT INTO placement.news_openings(url,title,category,mode,summary,deadline) VALUES('https://c.example/old','Closed','job','unknown','',DATE '2020-01-01')");
+  await db.query(`UPDATE placement.news_openings SET last_seen_at=now()-interval '${UNDATED_DAYS + 1} days' WHERE url='https://a.example/job'`);
+  assert.deepEqual((await open()).map((o) => o.title), ["Summer Intern"]);
+  await db.query("UPDATE placement.news_openings SET last_seen_at=now()");
+
+  // Hide and show again; standard officers cannot; unknown ids are 404.
+  assert.equal((await call("POST", `placement/news/openings/${saved.id}`, "standard", { hidden: true })).statusCode, 403);
+  assert.equal((await call("POST", `placement/news/openings/${randomUUID()}`, "full", { hidden: true })).statusCode, 404);
+  assert.equal((await call("POST", `placement/news/openings/${saved.id}`, "full", { hidden: "yes" })).statusCode, 400);
+  assert.equal((await call("POST", `placement/news/openings/${saved.id}`, "full", { hidden: true })).statusCode, 200);
+  assert.equal((await open()).find((o) => o.id === saved.id).hidden, true);
+  // Found again, a hidden opening stays hidden.
+  await db.query("UPDATE placement.news_reports SET finished_at=now()-interval '1 hour'");
+  await (await startManual(pool, full, { env: { OPENROUTER_API_KEY: "k" }, request: fake([job]) })).done;
+  assert.equal((await open()).find((o) => o.id === saved.id).hidden, true);
+  assert.equal((await call("POST", `placement/news/openings/${saved.id}`, "full", { hidden: false })).statusCode, 200);
+  assert.equal((await open()).find((o) => o.id === saved.id).hidden, false);
 });
