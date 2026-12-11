@@ -27,3 +27,10 @@ test("isPrivateDatabaseHost accepts only loopback and RFC 1918 addresses", async
   for (const host of ["", "example.com", "172.15.0.1", "172.32.0.1", "11.0.0.1", "192.169.0.1", "::2", "fd00::1"])
     assert.equal(isPrivateDatabaseHost(host), false, host);
 });
+test("document generation settings survive config parsing (the routes and scheduler read the parsed env)", () => {
+  const env = readEnv({ ...valid, OPENROUTER_DOCUMENT_API_KEY: "k", OPENROUTER_DOCUMENT_MODEL: "meta/muse-ember-1.1:free", DOCUMENT_SCHEDULE: "off", DOCUMENT_BATCHES: "2026" });
+  assert.equal(env.OPENROUTER_DOCUMENT_API_KEY, "k");
+  assert.equal(env.OPENROUTER_DOCUMENT_MODEL, "meta/muse-ember-1.1:free");
+  assert.equal(env.DOCUMENT_SCHEDULE, "off");
+  assert.equal(env.DOCUMENT_BATCHES, "2026");
+});

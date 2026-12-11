@@ -65,6 +65,11 @@ const schema = z
     OPENROUTER_API_KEY: z.string().optional(),
     OPENROUTER_MODEL: z.string().optional(),
     OPENROUTER_PROVIDER: z.string().optional(),
+    // Officer documents (report designer + analyst), on their own key.
+    OPENROUTER_DOCUMENT_API_KEY: blank(z.string().optional()),
+    OPENROUTER_DOCUMENT_MODEL: blank(z.string().optional()),
+    DOCUMENT_SCHEDULE: blank(z.string().optional()),
+    DOCUMENT_BATCHES: blank(z.string().optional()),
     STUDENT_AI_MODEL: z.string().optional(),
     STUDENT_AI_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
     // Web research (official APIs only). With no key, research is disabled.
