@@ -19,6 +19,7 @@ import { registerPortalRoutes } from "./modules/portal/routes.js";
 import { registerNewsRoutes } from "./modules/news/routes.js";
 import { registerPerformanceRoutes } from "./modules/performance/routes.js";
 import { registerFridayQueryRoutes } from "./modules/portal/friday-query.js";
+import { registerDocumentRoutes } from "./modules/documents/routes.js";
 import { registerMailCampaignRoutes } from "./modules/portal/mail-campaigns.js";
 import { registerStudentRoutes } from "./modules/students/routes.js";
 import { registerDriveIntakeRoutes } from "./modules/portal/drive-intake.js";
@@ -281,6 +282,7 @@ export async function buildApp({
     // Officer outreach log; team performance and weekly reports for the Chief.
     registerPerformanceRoutes(api, { pool, env, request: newsRequest });
     registerFridayQueryRoutes(api, { pool });
+    registerDocumentRoutes(api, { pool });
     registerMailCampaignRoutes(api, { pool });
     registerStudentRoutes(api, { pool, generate, env, research, storage });
     registerDriveIntakeRoutes(api, { pool });
