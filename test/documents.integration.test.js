@@ -221,19 +221,25 @@ test("a question is planned, fetched live and analysed; invented numbers and ide
     if (body.response_format.json_schema.name === "document_plan") {
       assert.match(body.messages[0].content, /students\(.*gender/); // live column list
       assert.doesNotMatch(body.messages[0].content, /- students\([^)]*\b(phone|whatsapp|father_mobile|personal_email|email)\b/); // student contacts hidden
-      const blank = { batch: null, branch: null, from: null, to: null, sql: null, title: null, chart: null };
+      const q = (title, sql, display = "table", label = null, values = null) => ({ title, sql, display, label_column: label, value_columns: values });
       return reply({
         title: "Placement summary · 2026 batch", subtitle: null,
         sections: [
-          { ...blank, dataset: "summary", batch: "2026" },
-          { ...blank, dataset: null, title: "Placement by gender",
-            sql: "SELECT s.gender, count(*) AS students, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM offers o WHERE o.student_id = s.id AND o.active)) AS placed FROM students s WHERE s.batch = '2026' GROUP BY 1 ORDER BY 1" },
-          { ...blank, dataset: null, title: "Names", sql: "SELECT usn, name FROM students" },
-          { ...blank, dataset: null, title: "Broken", sql: "SELECT nope FROM students" },
-          { ...blank, dataset: null, title: "Contacts", sql: "SELECT phone FROM students" },
-          { ...blank, dataset: null, title: "Sneaky", sql: "DELETE FROM students" },
+          q("Headline figures", "SELECT count(*) AS registered, count(*) FILTER (WHERE placement_eligible) AS eligible FROM students WHERE batch = '2026'", "kpis"),
+          q("Placement by gender",
+            "SELECT s.gender, count(*) AS students, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM offers o WHERE o.student_id = s.id AND o.active)) AS placed FROM students s WHERE s.batch = '2026' GROUP BY 1 ORDER BY 1",
+            "bar", "gender", ["students", "placed"]),
+          q("Names", "SELECT usn, name FROM students", "bar", "name", ["usn"]),
+          q("Broken", "SELECT nope FROM students"),
+          q("Contacts", "SELECT phone FROM students"),
+          q("Sneaky", "DELETE FROM students"),
         ],
       });
+    }
+    if (body.response_format.json_schema.name === "query_fix") {
+      assert.match(body.messages[1].content, /Database error: .*(nope|phone|permission)/);
+      // Fixes the broken one; gives up on the contacts one.
+      return reply({ sql: /nope/.test(body.messages[1].content) ? "SELECT count(*) AS students FROM students WHERE batch = '2026'" : null });
     }
     const user = body.messages[1].content;
     assert.doesNotMatch(user, /Secret Name|G1|G2|9000000000/); // no identifiers reach the analyst
@@ -249,16 +255,29 @@ test("a question is planned, fetched live and analysed; invented numbers and ide
   const out = await generateDocument(pool, officer, { request: "summarise 2026 placements", format: "pdf", includeContacts: false }, {
     env: { OPENROUTER_DOCUMENT_API_KEY: "test" }, request,
   });
-  assert.equal(calls.length, 2);
-  // Broken, contact and non-SELECT queries are left out; the names query runs (it is in the file, never shown to the analyst).
-  assert.deepEqual(out.sections.map((s) => s.title), ["Placement summary · 2026 batch", "Placement by gender", "Names"]);
+  // plan + 2 repairs (broken, contacts) + analysis
+  assert.equal(calls.length, 4);
+  // The DELETE never runs; the broken query is repaired; the contact query stays out; names run but never reach the analyst.
+  assert.deepEqual(out.sections.map((s) => s.title), ["Headline figures", "Placement by gender", "Names", "Broken"]);
   assert.equal(out.analysis.headline, "2 of 3 registered students are placed.");
   assert.deepEqual(out.analysis.summary, ["All 2 offers are at 12 LPA."]); // 99.9 is not in the data: dropped
   assert.equal(out.analysis.findings.length, 2);
   const saved = (await db.query("SELECT bytes, spec FROM placement.documents WHERE id = $1", [out.id])).rows[0];
   assert.equal(saved.spec.request, "summarise 2026 placements");
+  assert.equal(saved.spec.sections[0].display, "kpis");
   assert.equal(Buffer.from(saved.bytes).subarray(0, 5).toString("latin1"), "%PDF-");
 
   assert.equal(groundText("Placed 1,331 students in 2026 (3 branches)", new Set(["1331"])), true);
   assert.equal(groundText("Placed 1,332 students", new Set(["1331"])), false);
+});
+
+test("layouts are kept only when the query result fits them", async () => {
+  const { fitLayout } = await import("../src/modules/documents/service.js");
+  const cols = [{ key: "branch", type: "text" }, { key: "placed", type: "int" }, { key: "note", type: "text" }];
+  const rows = [{ branch: "A", placed: 1 }, { branch: "B", placed: 2 }];
+  assert.deepEqual(fitLayout({ kind: "table", chart: { type: "bar", label: "branch", values: ["placed"] } }, rows, cols).chart, { type: "bar", label: "branch", values: ["placed"] });
+  assert.equal(fitLayout({ kind: "table", chart: { type: "bar", label: "branch", values: ["note"] } }, rows, cols).chart, null); // not numeric
+  assert.equal(fitLayout({ kind: "table", chart: { type: "bar", label: "missing", values: ["placed"] } }, rows, cols).chart, null);
+  assert.equal(fitLayout({ kind: "kpis" }, rows, cols).kind, "table"); // two rows are not headline figures
+  assert.equal(fitLayout({ kind: "kpis" }, rows.slice(0, 1), cols).kind, "kpis");
 });

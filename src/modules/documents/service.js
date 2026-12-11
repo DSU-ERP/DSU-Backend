@@ -8,7 +8,7 @@ import { databaseError, httpError } from "../../platform/http/errors.js";
 import { DATASETS } from "./datasets.js";
 import { documentFilename, renderDocument } from "./render.js";
 import { istToday } from "../performance/periods.js";
-import { analyse, documentAiConfigured, planFromRequest } from "./ai.js";
+import { analyse, documentAiConfigured, planFromRequest, repairSection } from "./ai.js";
 
 export const MAX_SECTIONS = 12;
 
@@ -18,7 +18,7 @@ const pick = (v, fn) => (typeof v === "function" ? fn(v) : v);
 export function planSection(request, contacts) {
   // A query the report designer wrote (already checked by cleanFridaySql).
   if (request.query)
-    return { sql: request.query, values: [], custom: true, columns: null, title: request.title || "Additional analysis", kind: "table", chart: null, total: false, note: null, contacts: false };
+    return { sql: request.query, values: [], custom: true, columns: null, title: request.title || "Analysis", kind: request.display === "kpis" ? "kpis" : "table", chart: request.chart ?? null, total: false, note: null, contacts: Boolean(contacts), source: request };
   const def = DATASETS[request.dataset];
   if (!def) throw httpError(400, "UNKNOWN_DATASET", `Unknown dataset ${request.dataset}.`);
   const p = { ...request.params };
@@ -56,7 +56,7 @@ function clean(row) {
 }
 
 /** Runs the planned sections on a client already inside a transaction. */
-async function readSections(client, plans) {
+async function readSections(client, plans, failures = []) {
   const contacts = plans.some((p) => p.contacts);
   await client.query("SET LOCAL transaction_read_only = on");
   await client.query("SET LOCAL statement_timeout = '20s'");
@@ -71,9 +71,13 @@ async function readSections(client, plans) {
         const result = await client.query(`SELECT * FROM (\n${plan.sql}\n) AS q LIMIT ${CUSTOM_ROWS + 1}`);
         await client.query("RELEASE SAVEPOINT custom_query");
         const rows = result.rows.map(clean).slice(0, CUSTOM_ROWS);
-        if (rows.length) sections.push({ ...plan, rows, columns: inferColumns(result.fields, rows), truncated: result.rows.length > CUSTOM_ROWS });
-      } catch {
+        const columns = inferColumns(result.fields, rows);
+        // Marked as containing contacts only when a contact column was actually returned.
+        const hasContacts = plan.contacts && columns.some((col) => CONTACT_KEYS.test(col.key));
+        sections.push({ ...plan, rows, columns, contacts: hasContacts, ...fitLayout(plan, rows, columns), truncated: result.rows.length > CUSTOM_ROWS });
+      } catch (error) {
         await client.query("ROLLBACK TO SAVEPOINT custom_query");
+        failures.push({ plan, error: error.message });
       }
       continue;
     }
@@ -90,6 +94,17 @@ async function readSections(client, plans) {
 }
 
 const CUSTOM_ROWS = 500;
+const CONTACT_KEYS = /(email|phone|mobile|whatsapp|contact)/i;
+const NUMERIC = new Set(["int", "num", "lpa", "pct"]);
+
+/** Keeps the requested layout only when the result fits it. */
+export function fitLayout(plan, rows, columns) {
+  const kind = plan.kind === "kpis" && rows.length === 1 && columns.length <= 10 ? "kpis" : "table";
+  const c = plan.chart;
+  const byKey = new Map(columns.map((col) => [col.key, col]));
+  const ok = c && rows.length > 1 && byKey.has(c.label) && c.values.length && c.values.every((v) => NUMERIC.has(byKey.get(v)?.type));
+  return { kind, chart: ok ? c : null };
+}
 const ACRONYMS = { usn: "USN", ctc: "CTC", lpa: "LPA", cgpa: "CGPA", sgpa: "SGPA", pct: "%", id: "ID" };
 
 /** Column labels and types for a designer-written query, from its names and values. */
@@ -109,16 +124,26 @@ export function inferColumns(fields, rows) {
 
 let columnCache = null;
 /** The friday views and columns the contact-safe role can read, for the report designer. */
-async function fridayColumns(client) {
-  if (columnCache && columnCache.at > Date.now() - 600000) return columnCache.text;
+async function fridayColumns(client, contacts = false) {
+  const role = contacts ? "dsu_friday_reader" : "dsu_friday_safe";
+  if (columnCache?.role === role && columnCache.at > Date.now() - 600000) return columnCache.text;
   const { rows } = await client.query(
     `SELECT c.table_name, string_agg(c.column_name || ' ' || c.data_type, ', ' ORDER BY c.ordinal_position) AS cols
      FROM information_schema.columns c
      WHERE c.table_schema = 'friday'
-       AND has_column_privilege('dsu_friday_safe', format('friday.%I', c.table_name), c.column_name, 'SELECT')
-     GROUP BY c.table_name ORDER BY c.table_name`);
-  const text = rows.map((r) => `- ${r.table_name}(${r.cols})`).join("\n");
-  columnCache = { at: Date.now(), text };
+       AND has_column_privilege($1, format('friday.%I', c.table_name), c.column_name, 'SELECT')
+     GROUP BY c.table_name ORDER BY c.table_name`, [role]);
+  const values = (await client.query(
+    `SELECT (SELECT string_agg(b, ', ' ORDER BY b) FROM (SELECT DISTINCT batch b FROM friday.students WHERE batch IS NOT NULL) x) AS batches,
+            (SELECT string_agg(b, ', ' ORDER BY b) FROM (SELECT DISTINCT batch b FROM friday.drives WHERE batch IS NOT NULL) x) AS drive_batches,
+            (SELECT string_agg(d, '; ' ORDER BY d) FROM (SELECT DISTINCT coalesce(department_name, department) d FROM friday.students WHERE coalesce(department_name, department) IS NOT NULL) x) AS branches`,
+  ).catch(() => ({ rows: [{}] }))).rows[0] ?? {};
+  const text = [
+    ...rows.map((r) => `- ${r.table_name}(${r.cols})`),
+    `Student batches present: ${values.batches ?? "none"}. Batches with drives: ${values.drive_batches ?? "none"}.`,
+    `Branches (coalesce(department_name, department)): ${String(values.branches ?? "none").slice(0, 3000)}.`,
+  ].join("\n");
+  columnCache = { at: Date.now(), role, text };
   return text;
 }
 
@@ -139,7 +164,7 @@ const storedSpec = (spec, plans) => ({
   title: spec.title,
   subtitle: spec.subtitle ?? null,
   ...(spec.request ? { request: spec.request } : {}),
-  sections: spec.sections.map((s) => (s.query ? { query: s.query, title: s.title } : { dataset: s.dataset, params: s.params ?? {} })),
+  sections: spec.sections.map((s) => (s.query ? { query: s.query, title: s.title, display: s.display, ...(s.chart ? { chart: s.chart } : {}) } : { dataset: s.dataset, params: s.params ?? {} })),
   contacts: plans.some((p) => p.contacts),
 });
 
@@ -153,23 +178,35 @@ const storedSpec = (spec, plans) => ({
  */
 export async function generateDocument(pool, actor, input, { env = process.env, request = fetch } = {}) {
   let spec = input;
+  let columns = null;
   const question = input.request?.trim() || null;
   if (question) {
-    const columns = await withActor(pool, actor, async (client) => {
+    columns = await withActor(pool, actor, async (client) => {
       await requireOfficer(client);
-      return fridayColumns(client);
+      return fridayColumns(client, input.includeContacts === true);
     });
-    const plan = await planFromRequest({ env, request, question, format: input.format, today: istToday(), columns })
+    const plan = await planFromRequest({ env, request, question, format: input.format, today: istToday(), columns, contacts: input.includeContacts === true })
       .catch((error) => { throw httpError(error.statusCode ?? 502, "DOCUMENT_PLAN_FAILED", error.message); });
     spec = { ...input, ...plan };
   }
   if (!spec.sections?.length) throw httpError(400, "NO_SECTIONS", "Add at least one section.");
   if (spec.sections.length > MAX_SECTIONS) throw httpError(400, "TOO_MANY_SECTIONS", `Use at most ${MAX_SECTIONS} sections.`);
   const plans = spec.sections.map((s) => planSection(s, spec.includeContacts));
-  const sections = await withActor(pool, actor, async (client) => {
+  const failures = [];
+  let sections = await withActor(pool, actor, async (client) => {
     await requireOfficer(client);
-    return readSections(client, plans);
+    return readSections(client, plans, failures);
   });
+  if (question && failures.length) {
+    // One repair round: the model sees the database's error and corrects its query.
+    const fixed = (await Promise.all(failures.map((f) =>
+      repairSection({ env, request, question, columns, section: f.plan.source, error: f.error })))).filter(Boolean);
+    if (fixed.length) {
+      const again = await withActor(pool, actor, async (client) => readSections(client, fixed.map((s) => planSection(s, spec.includeContacts))));
+      const order = new Map(plans.map((p, i) => [p.title, i]));
+      sections = [...sections, ...again].sort((a, b) => (order.get(a.title) ?? 99) - (order.get(b.title) ?? 99));
+    }
+  }
   if (!sections.length) throw httpError(422, "NO_DATA", "None of the data for this report could be read. Rephrase the request or name the batch.");
   let analysis = null, analysisError = null;
   if (question) {
