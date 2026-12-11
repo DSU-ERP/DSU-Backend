@@ -30,7 +30,6 @@ import { registerCompanyRoutes } from "./modules/company/routes.js";
 import { registerCompanyOfficerRoutes } from "./modules/company/officer-routes.js";
 import { createStorage } from "./modules/files/storage.js";
 import { registerNotificationRoutes } from "./modules/notifications/routes.js";
-import { registerCompanyFriday } from "./modules/company/friday.js";
 import { registerOpsRoutes } from "./modules/ops/routes.js";
 import { createMetricsReader, sitesPattern } from "./modules/ops/metrics.js";
 export { httpError, sameSecret, authVerifier };
@@ -291,7 +290,7 @@ export async function buildApp({
     registerCompanyRoutes(api, { pool, storage });
     registerCompanyOfficerRoutes(api, { pool });
     registerNotificationRoutes(api, { pool });
-    registerCompanyFriday(api, { pool, generate });
+    // Company FRIDAY was removed from the company portal (2026-12-11); its routes are not registered.
     registerOpsRoutes(api, { pool, metrics: metricsReader });
     registerCompetencyRoutes(api, { pool, env, generate });
   };

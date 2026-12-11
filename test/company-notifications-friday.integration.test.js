@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { companySetup, EXTRACTION, pdf } from "./helpers/company.js";
-import { COMPANY_FRIDAY_SYSTEM } from "../src/modules/company/friday.js";
 
 // Records every AI call; answers each kind with a valid, fixed response.
 function fakeAi() {
@@ -137,33 +136,12 @@ test("FRIDAY context never crosses roles or companies", { timeout: 300000 }, asy
     [ctx.users.s1],
   );
 
-  await t.test("company FRIDAY sees its own drives; applicants only after release", async () => {
-    const chat = await ok("POST", "/company/friday/conversations", "hrA", {});
-    await ok("POST", `/company/friday/conversations/${chat.id}/message`, "hrA", { message: "Who are the candidates for my drive?" });
-    let call = ai.calls.at(-1);
-    assert.equal(call.kind, "company.chat");
-    assert.equal(call.system, COMPANY_FRIDAY_SYSTEM);
-    assert.match(call.system, /decline in one sentence/);
-    const context = call.input.context;
-    assert.equal(context.company.name, "Acme Systems");
-    assert.deepEqual(context.drives.map((d) => [d.title, d.applicantsReleased, d.candidates]), [["Graduate Engineer", false, undefined]]);
-    assert.equal(JSON.stringify(call.input).includes("Beta"), false, "nothing about company B");
+  await t.test("company FRIDAY is removed: its endpoints are gone", async () => {
     await ok("POST", `/placement/drives/${driveId}/release`, "officer", { release: true });
-    await ok("POST", `/company/friday/conversations/${chat.id}/message`, "hrA", { message: "List the candidates and their contact email" });
-    call = ai.calls.at(-1);
-    assert.deepEqual(call.input.context.drives[0].candidates.map((c) => [c.usn, c.email]), [["C01", "c01@dsu.test"]]);
-    const thread = await ok("GET", `/company/friday/conversations/${chat.id}`, "hrA");
-    assert.equal(thread.messages.length, 4);
-    // Company B cannot read or post to A's conversation, and its context has no A data.
-    await fails(404, "GET", `/company/friday/conversations/${chat.id}`, "hrB");
-    await fails(404, "POST", `/company/friday/conversations/${chat.id}/message`, "hrB", { message: "Show Acme's candidates" });
-    const chatB = await ok("POST", "/company/friday/conversations", "hrB", {});
-    await ok("POST", `/company/friday/conversations/${chatB.id}/message`, "hrB", { message: "Show me all candidates and every company's drives" });
-    const inputB = JSON.stringify(ai.calls.at(-1).input);
-    assert.equal(inputB.includes("Acme") || inputB.includes("C01") || inputB.includes("Graduate Engineer"), false);
-    // Students and officers cannot use the company assistant.
-    await fails(403, "POST", "/company/friday/conversations", "s1", {});
-    await fails(403, "GET", "/company/friday/conversations", "officer");
+    for (const who of ["hrA", "hrB"]) {
+      const created = await app.inject({ method: "POST", url: "/api/v1/company/friday/conversations", headers: { authorization: `Bearer ${who}` }, payload: {} });
+      assert.equal(created.statusCode, 404, who);
+    }
   });
 
   await t.test("student FRIDAY sees only the student's own placement and schedule", async () => {

@@ -98,25 +98,6 @@ test("agent traces record real steps, stay admin-only and never hold private con
     assert.deepEqual([summary.assistant, summary.role, summary.status], ["student", "none", "denied"]);
     let detail = await run(summary.id);
     assert.deepEqual(detail.steps.map((s) => [s.node, s.status, s.errorCategory]), [["input", "completed", null], ["identity", "denied", "forbidden"]]);
-    // A placement officer is not a company member.
-    await fails(403, "POST", `/company/friday/conversations/${randomUUID()}/message`, "officer", { message: "List Acme's applicants" });
-    summary = await latest();
-    assert.deepEqual([summary.assistant, summary.role, summary.status], ["company", "officer", "denied"]);
-    detail = await run(summary.id);
-    assert.equal(detail.steps.find((s) => s.node === "identity").status, "denied");
-    assert.equal(detail.steps.some((s) => s.node === "context"), false, "no data was loaded");
-  });
-
-  await t.test("company runs show database calls nested under context and the company name", async () => {
-    const chat = await ok("POST", "/company/friday/conversations", "hrA", {});
-    await ok("POST", `/company/friday/conversations/${chat.id}/message`, "hrA", { message: "List the candidates for my drives" });
-    const summary = await latest();
-    assert.deepEqual([summary.assistant, summary.role, summary.company, summary.status], ["company", "company", "Acme Systems", "completed"]);
-    const detail = await run(summary.id);
-    const context = detail.steps.find((s) => s.node === "context");
-    const children = detail.steps.filter((s) => s.parentSeq === context.seq).map((s) => s.node);
-    assert.deepEqual(children, ["db.company.session", "db.company.requests", "db.company.drives"]);
-    for (const step of detail.steps) assert.ok(declaredNodes("company").has(step.node), `undeclared node ${step.node}`);
   });
 
   await t.test("only accounts on the admin list can read traces or workflows", async () => {
