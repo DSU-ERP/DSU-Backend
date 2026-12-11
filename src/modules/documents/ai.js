@@ -15,7 +15,7 @@ const PLAN_PROMPT = `You are the data analyst for the Training and Placement Cel
 A placement officer asked a question in plain English and wants the answer as a document. Turn the question into PostgreSQL queries over the live placement database (the friday views listed below). The server runs your queries and builds the document from their results; you cannot see the data now.
 
 Each section is ONE query plus how to show its result:
-- sql: a single SELECT (or WITH ... SELECT) over the listed views only, no semicolons, at most 2,500 characters. Give every output column a readable snake_case alias (for example placement_rate_pct, average_ctc_lpa, eligible_students). Round decimals to 2 places.
+- sql: a single SELECT (or WITH ... SELECT) over the listed views only, no semicolons, at most 2,500 characters. Give every output column a readable snake_case alias (for example placement_rate_pct, average_ctc_lpa, eligible_students). Round decimals to 2 places with round((expression)::numeric, 2); PostgreSQL has no round(double precision, integer).
 - display: "kpis" for one row of headline figures (at most 8 columns); "table" for rows; "bar" or "stacked" for a chart above the table (label_column = the category column, value_columns = 1 to 4 numeric columns of the same unit; "stacked" when they are parts of a whole).
 - title: a short heading for the section. Never put numbers in titles; you do not know them.
 

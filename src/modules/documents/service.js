@@ -136,12 +136,14 @@ async function fridayColumns(client, contacts = false) {
   const values = (await client.query(
     `SELECT (SELECT string_agg(b, ', ' ORDER BY b) FROM (SELECT DISTINCT batch b FROM friday.students WHERE batch IS NOT NULL) x) AS batches,
             (SELECT string_agg(b, ', ' ORDER BY b) FROM (SELECT DISTINCT batch b FROM friday.drives WHERE batch IS NOT NULL) x) AS drive_batches,
-            (SELECT string_agg(d, '; ' ORDER BY d) FROM (SELECT DISTINCT coalesce(department_name, department) d FROM friday.students WHERE coalesce(department_name, department) IS NOT NULL) x) AS branches`,
+            (SELECT string_agg(d, '; ' ORDER BY d) FROM (SELECT DISTINCT coalesce(department_name, department) d FROM friday.students WHERE coalesce(department_name, department) IS NOT NULL) x) AS branches,
+            (SELECT count(*) FROM friday.drives) AS drives, (SELECT count(drive_date) FROM friday.drives) AS dated_drives`,
   ).catch(() => ({ rows: [{}] }))).rows[0] ?? {};
   const text = [
     ...rows.map((r) => `- ${r.table_name}(${r.cols})`),
     `Student batches present: ${values.batches ?? "none"}. Batches with drives: ${values.drive_batches ?? "none"}.`,
     `Branches (coalesce(department_name, department)): ${String(values.branches ?? "none").slice(0, 3000)}.`,
+    `Drives with a drive_date: ${values.dated_drives ?? 0} of ${values.drives ?? 0}.${Number(values.dated_drives ?? 0) < Number(values.drives ?? 0) / 2 ? " Most drives have no date, so do not plan sections over time (by month or week)." : ""}`,
   ].join("\n");
   columnCache = { at: Date.now(), role, text };
   return text;
