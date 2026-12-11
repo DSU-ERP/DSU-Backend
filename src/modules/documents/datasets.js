@@ -11,7 +11,9 @@
 // * package bands come from placement.package_category (Regular <=5, Dream 5-10,
 //   Super Dream 10-15, Mega >15 LPA).
 
-const PLACEMENT_OFFER = "o.active AND o.employment_type IS DISTINCT FROM 'internship'";
+// Same rules as the platform's placement overview: every active offer (offered or
+// accepted) counts, internships included; placement rate = placed / all students in the batch.
+const PLACEMENT_OFFER = "o.active";
 const BRANCH = "coalesce(nullif(btrim(s.department_name), ''), s.department, 'Not recorded')";
 const CATEGORY = "CASE o.package_category WHEN 'regular' THEN 'Regular' WHEN 'dream' THEN 'Dream' WHEN 'super-dream' THEN 'Super Dream' WHEN 'mega' THEN 'Mega' END";
 
@@ -30,24 +32,24 @@ export const DATASETS = {
         FROM friday.students s WHERE s.batch = $1),
       pk AS (
         SELECT o.package_lpa FROM friday.offers o JOIN st ON st.id = o.student_id
-        WHERE ${PLACEMENT_OFFER} AND o.package_lpa > 0)
+        WHERE ${PLACEMENT_OFFER})
       SELECT
         (SELECT count(*) FROM st) AS registered,
         (SELECT count(*) FROM st WHERE eligible) AS eligible,
         (SELECT count(*) FROM st WHERE offers > 0) AS placed,
         (SELECT count(*) FROM st WHERE eligible AND offers > 0) AS placed_eligible,
-        round(100.0 * (SELECT count(*) FROM st WHERE eligible AND offers > 0) / nullif((SELECT count(*) FROM st WHERE eligible), 0), 1) AS placement_rate,
+        round(100.0 * (SELECT count(*) FROM st WHERE offers > 0) / nullif((SELECT count(*) FROM st), 0), 2) AS placement_rate,
         (SELECT coalesce(sum(offers), 0) FROM st) AS total_offers,
         (SELECT count(DISTINCT d.company_id) FROM friday.drives d WHERE d.batch = $1) AS companies,
         (SELECT max(package_lpa) FROM pk) AS highest,
         (SELECT round(avg(package_lpa), 2) FROM pk) AS average,
         (SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY package_lpa)::numeric, 2) FROM pk) AS median`,
     columns: [
-      c("registered", "Registered", "int"),
+      c("registered", "Students", "int"),
       c("eligible", "Eligible", "int"),
-      c("placed", "Students placed (all)", "int"),
+      c("placed", "Students placed", "int"),
       c("placed_eligible", "Eligible students placed", "int"),
-      c("placement_rate", "Placement rate (of eligible)", "pct"),
+      c("placement_rate", "Placement rate", "pct"),
       c("total_offers", "Total offers", "int"),
       c("companies", "Companies visited", "int"),
       c("highest", "Highest CTC", "lpa"),
@@ -71,7 +73,7 @@ export const DATASETS = {
         count(*) FILTER (WHERE NOT eligible) AS non_eligible,
         coalesce(sum(offers), 0) AS total_offers,
         count(*) FILTER (WHERE offers > 0) AS placed,
-        round(100.0 * count(*) FILTER (WHERE eligible AND offers > 0) / nullif(count(*) FILTER (WHERE eligible), 0), 1) AS placed_pct
+        round(100.0 * count(*) FILTER (WHERE offers > 0) / nullif(count(*), 0), 2) AS placed_pct
       FROM st GROUP BY ROLLUP (branch)
       ORDER BY grouping(branch), count(*) DESC, branch`,
     columns: [
@@ -81,7 +83,7 @@ export const DATASETS = {
       c("non_eligible", "Non-eligible", "int"),
       c("total_offers", "Total offers", "int"),
       c("placed", "Students placed", "int"),
-      c("placed_pct", "Placed % of eligible", "pct"),
+      c("placed_pct", "Placement rate", "pct"),
     ],
     chart: { type: "bar", label: "branch", values: ["eligible", "placed"] },
   },
@@ -122,7 +124,7 @@ export const DATASETS = {
         round(percentile_cont(0.5) WITHIN GROUP (ORDER BY o.package_lpa)::numeric, 2) AS median,
         round(avg(o.package_lpa), 2) AS average, count(*) AS offers
       FROM friday.offers o JOIN friday.students s ON s.id = o.student_id
-      WHERE s.batch = $1 AND ${PLACEMENT_OFFER} AND o.package_lpa > 0
+      WHERE s.batch = $1 AND ${PLACEMENT_OFFER}
       GROUP BY 1 ORDER BY maximum DESC NULLS LAST`,
     columns: [
       c("branch", "Branch"),
@@ -141,7 +143,7 @@ export const DATASETS = {
     sql: `
       SELECT o.company, max(o.package_lpa) AS ctc, count(*) AS offers
       FROM friday.offers o JOIN friday.students s ON s.id = o.student_id
-      WHERE s.batch = $1 AND ${PLACEMENT_OFFER} AND o.package_lpa > 0
+      WHERE s.batch = $1 AND ${PLACEMENT_OFFER}
       GROUP BY o.company ORDER BY ctc DESC, offers DESC, o.company LIMIT 60`,
     columns: [c("company", "Company"), c("ctc", "CTC offered (LPA)", "lpa"), c("offers", "No. of offers", "int")],
   },

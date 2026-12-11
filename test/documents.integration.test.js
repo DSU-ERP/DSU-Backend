@@ -48,7 +48,7 @@ test("FRIDAY documents: officers only, contact-safe by default, owned, audited, 
   await add("D1", "ME", 8.2); // eligible, unplaced
   await offer(d4, a, 4);
   await offer(d12, b, 12);
-  await offer(intern, c, 3); // internship-only: not a placement offer
+  await offer(intern, c, 3); // internship offers count, as in the placement overview
 
   const app = await buildApp({
     pool, logger: false,
@@ -85,7 +85,7 @@ test("FRIDAY documents: officers only, contact-safe by default, owned, audited, 
     made[format] = doc;
   }
 
-  // The Excel matches the database: totals, categories, internship excluded, no contacts.
+  // The Excel matches the database and the overview rules: totals, categories, internships counted, no contacts.
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load((await download("standard", made.xlsx.id)).buffer);
   const sheet = (prefix) => wb.worksheets.find((w) => w.name.startsWith(prefix));
@@ -97,15 +97,15 @@ test("FRIDAY documents: officers only, contact-safe by default, owned, audited, 
   };
   const status = rowsOf(sheet("Placement status by branch"));
   const total = status.find((r) => r.Branch === "Total");
-  assert.deepEqual([total.Registered, total.Eligible, total["Total offers"], total["Students placed"]], [4, 4, 2, 2]);
+  assert.deepEqual([total.Registered, total.Eligible, total["Total offers"], total["Students placed"], total["Placement rate"]], [4, 4, 3, 3, 0.75]);
   const cats = rowsOf(sheet("Offers by package category")).find((r) => r.Branch === "Total");
-  assert.deepEqual([cats["Regular (up to 5 LPA)"], cats["Super Dream (10-15 LPA)"], cats.Total], [1, 1, 2]);
+  assert.deepEqual([cats["Regular (up to 5 LPA)"], cats["Super Dream (10-15 LPA)"], cats.Total], [2, 1, 3]);
   assert.deepEqual(rowsOf(sheet("Zero-select companies")).map((r) => r.Company), ["Nobody Hired"]);
   const placed = rowsOf(sheet("Students placed"));
-  assert.deepEqual(placed.map((r) => r.USN), ["B1", "A1"]);
-  assert.deepEqual(placed.map((r) => r.Category), ["Super Dream", "Regular"]);
+  assert.deepEqual(placed.map((r) => r.USN), ["B1", "A1", "C1"]);
+  assert.deepEqual(placed.map((r) => r.Category), ["Super Dream", "Regular", "Regular"]);
   assert.ok(!("Email" in placed[0]) && !("Phone" in placed[0]));
-  assert.deepEqual(rowsOf(sheet("Eligible students")).map((r) => r.USN).sort(), ["C1", "D1"]);
+  assert.deepEqual(rowsOf(sheet("Eligible students")).map((r) => r.USN).sort(), ["D1"]);
 
   // Contacts only when asked, and then flagged on the document.
   const withContacts = await call("full", "POST", "/placement/documents", {
@@ -117,7 +117,7 @@ test("FRIDAY documents: officers only, contact-safe by default, owned, audited, 
   const wb2 = new ExcelJS.Workbook();
   await wb2.xlsx.load((await download("full", withContacts.json().data.id)).buffer);
   const contactRows = rowsOf(wb2.worksheets[1]);
-  assert.deepEqual(contactRows.map((r) => [r.USN, r.Email]).sort(), [["C1", "C1@example.test"], ["D1", "D1@example.test"]]);
+  assert.deepEqual(contactRows.map((r) => [r.USN, r.Email]).sort(), [["D1", "D1@example.test"]]);
 
   // The contact-safe role cannot read contact columns at all.
   const client = await pool.connect();

@@ -15,16 +15,18 @@ const PLAN_PROMPT = `You are the data analyst for the Training and Placement Cel
 A placement officer asked a question in plain English and wants the answer as a document. Turn the question into PostgreSQL queries over the live placement database (the friday views listed below). The server runs your queries and builds the document from their results; you cannot see the data now.
 
 Each section is ONE query plus how to show its result:
-- sql: a single SELECT (or WITH ... SELECT) over the listed views only, no semicolons, at most 2,500 characters. Give every output column a readable snake_case alias (for example placement_rate_pct, average_ctc_lpa, eligible_students). Round decimals to 2 places with round((expression)::numeric, 2); PostgreSQL has no round(double precision, integer).
+- sql: a single SELECT (or WITH ... SELECT) over the listed views only, no semicolons, at most 2,500 characters. Never use * or table.* (count(*) is fine): name every column you read, because some columns are restricted. Give every output column a readable snake_case alias (for example placement_rate_pct, average_ctc_lpa, eligible_students). Round decimals to 2 places with round((expression)::numeric, 2); PostgreSQL has no round(double precision, integer).
 - display: "kpis" for one row of headline figures (at most 8 columns); "table" for rows; "bar" or "stacked" for a chart above the table (label_column = the category column, value_columns = 1 to 4 numeric columns of the same unit; "stacked" when they are parts of a whole).
 - title: a short heading for the section. Never put numbers in titles; you do not know them.
 
 Plan the sections that answer the question well, most important first: usually a headline figures section, then the breakdowns and comparisons that explain it. 3 to 8 sections. Aggregate with GROUP BY; list individual students only when the officer asks for a list (then include usn and name and at most the columns needed).
 
-Conventions:
-- A student's batch is the passing-out year as text ('2026') in students.batch; drives.batch is the batch a drive is for; offers.drive_batch is the batch of the drive an offer came from.
-- A placement offer = offers.active AND offers.employment_type IS DISTINCT FROM 'internship' (internship-only offers are not placements). A student is placed when they have at least one placement offer.
-- Eligible = students.placement_eligible. Placement rate = placed eligible students / eligible students x 100.
+Conventions (the same rules as the platform's official placement overview; always follow them so figures match it):
+- A batch's students = every row of students with students.batch = '2026' (the passing-out year as text). Filter offers by the STUDENT's batch (join students), never by offers.drive_batch.
+- An offer counts when offers.active is true (status offered or accepted). Internship offers count too; do not filter on employment_type unless the officer asks about internships or full-time specifically.
+- Placed students = distinct students with at least one active offer. Unplaced = students - placed.
+- Placement rate = placed students / ALL students in the batch x 100 (not / eligible). Eligible (students.placement_eligible) is only a separate figure, shown when useful.
+- Average, median and highest package = over all active offers of those students (avg, percentile_cont(0.5), max of offers.package_lpa).
 - Package bands: offers.package_category is 'regular' (up to 5 LPA), 'dream' (5-10), 'super-dream' (10-15), 'mega' (above 15). Packages are in LPA.
 - Branch: coalesce(students.department_name, students.department).
 - offers.student_id joins students.id; offers.drive_id joins drives.id; offers.company_id joins companies.id.
