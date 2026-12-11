@@ -13,7 +13,8 @@ export async function officerAccess(client) {
 }
 
 export async function people(client) {
-  const { rows } = await client.query("SELECT user_id AS id, name, email, access, active FROM placement.officer_people() ORDER BY lower(name)");
+  // Hidden accounts (internal testing logins) are never listed, not even to themselves.
+  const { rows } = await client.query("SELECT user_id AS id, name, email, access, active FROM placement.officer_people() WHERE NOT hidden ORDER BY lower(name)");
   return rows;
 }
 

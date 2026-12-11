@@ -49,8 +49,7 @@ export function registerPerformanceRoutes(api, { pool, env, request = fetch }) {
       data: await asOfficer(pool, actor, async (client, access) => {
         const today = istToday();
         const year = q.cohort ?? cohortYear(today);
-        const all = await people(client);
-        const me = all.find((p) => p.id === actor);
+        const me = (await client.query("SELECT name FROM placement.officer_people() WHERE user_id = $1", [actor])).rows[0];
         return {
           access,
           today,

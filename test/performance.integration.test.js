@@ -226,6 +226,29 @@ test("Outreach, team view and weekly report", { timeout: 180000 }, async (t) => 
   const bell = (await db.query("SELECT recipient, title, href FROM erp.notifications WHERE kind='outreach_follow_up'")).rows;
   assert.deepEqual(bell, [{ recipient: ravi, title: "Follow up with Zeta", href: "/placement/outreach" }]);
 
+  // FRIDAY: the Chief sees every officer's outreach, a junior only their own.
+  const friday = async (who, sql) => {
+    const r = await app.inject({ method: "POST", url: "/api/v1/placement/friday/query", headers: { authorization: `Bearer ${who}` }, payload: { sql } });
+    assert.equal(r.statusCode, 200, r.body);
+    return r.json().data.rows;
+  };
+  const allOutreach = await friday("chief", "SELECT officer, company, status FROM outreach ORDER BY company");
+  assert.deepEqual(allOutreach.map((o) => o.company), ["Wave", "Xeno", "Yotta", "Zeta"]);
+  assert.ok(allOutreach.some((o) => o.officer === "Asha") && allOutreach.some((o) => o.officer === "Ravi"));
+  assert.deepEqual((await friday("asha", "SELECT company FROM outreach ORDER BY company")).map((o) => o.company), ["Xeno", "Yotta"]);
+  assert.deepEqual((await friday("asha", "SELECT name FROM officers")).map((o) => o.name), ["Asha"]);
+  assert.equal((await friday("asha", "SELECT count(*)::int AS n FROM team_reports"))[0].n, 0);
+  assert.ok((await friday("chief", "SELECT count(*)::int AS n FROM team_reports"))[0].n >= 1);
+  assert.equal((await friday("chief", "SELECT count(*)::int AS n FROM officer_targets"))[0].n, 1);
+
+  // Hidden accounts (internal testing logins) disappear from every list.
+  await db.query("UPDATE placement.officers SET hidden = true WHERE user_id = $1", [chief]);
+  const hiddenTeam = (await call("GET", "placement/team?period=year", "chief")).body.data;
+  assert.ok(!hiddenTeam.officers.some((o) => o.id === chief));
+  assert.ok(hiddenTeam.officers.some((o) => o.id === asha));
+  assert.ok(!(await friday("chief", "SELECT name FROM officers")).some((o) => o.name === "Chief"));
+  assert.equal((await call("GET", "placement/outreach", "chief")).body.data.me.name, "Chief");
+
   // Mistakes: the owner may remove an entry on the day it was logged.
   assert.equal((await call("POST", `placement/outreach/${made.y.id}/delete`, "ravi", {})).status, 404);
   assert.equal((await call("POST", `placement/outreach/${made.y.id}/delete`, "asha", {})).status, 200);
