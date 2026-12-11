@@ -25,16 +25,22 @@ const body = z.object({
   sections: z.array(section).min(1).max(MAX_SECTIONS),
   includeContacts: z.boolean().default(false),
 }).strict();
+// Or a question: the report designer plans it and the analyst answers it from live data.
+const question = z.object({
+  request: z.string().trim().min(3).max(2000),
+  format: z.enum(["pdf", "pptx", "xlsx"]),
+  includeContacts: z.boolean().default(false),
+}).strict();
 const id = z.object({ id: z.string().uuid() });
 
-export function registerDocumentRoutes(api, { pool }) {
+export function registerDocumentRoutes(api, { pool, env = process.env, request = fetch }) {
   api.post(
     "/placement/documents",
     { bodyLimit: 30000, config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
     async (req) => {
-      const spec = body.parse(req.body);
-      req.log.info({ event: "document_generate", format: spec.format, sections: spec.sections.length, contacts: spec.includeContacts });
-      return { data: await generateDocument(pool, req.actor.id, spec) };
+      const spec = req.body && typeof req.body === "object" && "request" in req.body ? question.parse(req.body) : body.parse(req.body);
+      req.log.info({ event: "document_generate", format: spec.format, mode: spec.request ? "question" : "sections", contacts: spec.includeContacts });
+      return { data: await generateDocument(pool, req.actor.id, spec, { env, request }) };
     },
   );
   api.get("/placement/documents", async (req) => {

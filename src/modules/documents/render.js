@@ -55,6 +55,16 @@ function stamp(doc) {
 const footerText = (doc) =>
   `Dayananda Sagar University · Placement Cell · Generated ${stamp(doc)}${doc.includesContacts ? " · Contains student contact details: handle as confidential" : " · Internal"}`;
 
+// The analyst's write-up, in reading order. Empty groups are left out.
+export function analysisBlocks(analysis) {
+  if (!analysis) return [];
+  return [
+    { title: "Key findings", items: analysis.findings ?? [] },
+    { title: "Concerns", items: analysis.concerns ?? [] },
+    { title: "Recommendations", items: analysis.recommendations ?? [] },
+  ].filter((b) => b.items.length);
+}
+
 // ------------------------------------------------------------------ PDF
 // Standard PDF fonts are WinAnsi only; anything else would render as garbage.
 const pdfSafe = (s) => String(s).replace(/[^\x20-\x7E -ÿ–—‘’“”•·]/g, "?");
@@ -81,6 +91,37 @@ async function renderPdf(doc) {
     pdf.rect(M, y, 40, 2.5).fill(`#${C.blue}`);
     y += 10;
   };
+
+  // Analysis first: the answer, then the data behind it.
+  const a = doc.analysis;
+  if (a) {
+    heading("Summary");
+    if (a.headline) {
+      pdf.fill(`#${C.navy}`).font("Helvetica-Bold").fontSize(12.5).text(pdfSafe(a.headline), M, y, { width: Math.min(inner, 640) });
+      y = pdf.y + 8;
+    }
+    for (const para of a.summary ?? []) {
+      ensure(30);
+      pdf.fill(`#${C.ink}`).font("Helvetica").fontSize(10.5).text(pdfSafe(para), M, y, { width: Math.min(inner, 640), lineGap: 2.5 });
+      y = pdf.y + 7;
+    }
+    for (const block of analysisBlocks(a)) {
+      y += 6;
+      ensure(40);
+      pdf.fill(`#${C.navy}`).font("Helvetica-Bold").fontSize(11.5).text(block.title, M, y);
+      y = pdf.y + 4;
+      for (const item of block.items) {
+        ensure(24);
+        pdf.rect(M + 2, y + 4.5, 3.5, 3.5).fill(`#${C.blue}`);
+        pdf.fill(`#${C.ink}`).font("Helvetica").fontSize(10.5).text(pdfSafe(item), M + 14, y, { width: Math.min(inner, 640) - 14, lineGap: 2 });
+        y = pdf.y + 5;
+      }
+    }
+    pdf.fill(`#${C.muted}`).font("Helvetica-Oblique").fontSize(8.5)
+      .text("Written by the FRIDAY analyst from the live figures in the tables that follow; every number above appears in them.", M, y + 6, { width: inner });
+    pdf.addPage();
+    y = M;
+  }
 
   for (const section of doc.sections) {
     heading(section.title);
@@ -267,6 +308,19 @@ async function renderPptx(doc) {
     return s;
   };
 
+  const a = doc.analysis;
+  if (a) {
+    const s = slide("Summary");
+    if (a.headline) s.addText(a.headline, { x: 0.6, y: 1.2, w: 12.1, h: 1.0, fontFace: "Cambria", fontSize: 20, bold: true, color: C.navy, valign: "top", fit: "shrink" });
+    s.addText((a.summary ?? []).map((t) => ({ text: t, options: { breakLine: true, paraSpaceAfter: 10 } })),
+      { x: 0.6, y: 2.3, w: 12.1, h: 4.5, fontSize: 15, color: C.ink, valign: "top", fit: "shrink" });
+    for (const block of analysisBlocks(a)) {
+      const b = slide(block.title);
+      b.addText(block.items.map((t) => ({ text: t, options: { bullet: { indent: 18 }, breakLine: true, paraSpaceAfter: 10 } })),
+        { x: 0.6, y: 1.25, w: 12.1, h: 5.6, fontSize: 17, color: C.ink, valign: "top", fit: "shrink" });
+    }
+  }
+
   for (const section of doc.sections) {
     if (!section.rows.length) {
       slide(section.title).addText("No records for this selection.", { x: 0.6, y: 1.4, w: 12, h: 0.6, fontSize: 16, italic: true, color: C.muted });
@@ -362,6 +416,23 @@ async function renderXlsx(doc) {
   doc.sections.forEach((section, i) => {
     cover.getCell(`B${6 + i}`).value = `• ${section.title} (${section.rows.length} ${section.rows.length === 1 ? "row" : "rows"})`;
   });
+
+  const a = doc.analysis;
+  if (a) {
+    const ws = wb.addWorksheet(sheetName("Summary"), { views: [{ showGridLines: false }] });
+    ws.getColumn(1).width = 4; ws.getColumn(2).width = 120;
+    let r = 2;
+    const put = (value, font) => { const c = ws.getCell(`B${r++}`); c.value = value; c.font = font; c.alignment = { wrapText: true, vertical: "top" }; };
+    put("Summary", { name: "Cambria", size: 16, bold: true, color: { argb: `FF${C.navy}` } });
+    if (a.headline) put(a.headline, { size: 12, bold: true, color: { argb: `FF${C.navy}` } });
+    r++;
+    for (const para of a.summary ?? []) put(para, { size: 11 });
+    for (const block of analysisBlocks(a)) {
+      r++;
+      put(block.title, { size: 12, bold: true, color: { argb: `FF${C.navy}` } });
+      for (const item of block.items) put(`• ${item}`, { size: 11 });
+    }
+  }
 
   for (const section of doc.sections) {
     const ws = wb.addWorksheet(sheetName(section.title), { views: [{ state: "frozen", ySplit: 3 }] });

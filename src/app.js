@@ -282,7 +282,7 @@ export async function buildApp({
     // Officer outreach log; team performance and weekly reports for the Chief.
     registerPerformanceRoutes(api, { pool, env, request: newsRequest });
     registerFridayQueryRoutes(api, { pool });
-    registerDocumentRoutes(api, { pool });
+    registerDocumentRoutes(api, { pool, env });
     registerMailCampaignRoutes(api, { pool });
     registerStudentRoutes(api, { pool, generate, env, research, storage });
     registerDriveIntakeRoutes(api, { pool });

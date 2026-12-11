@@ -8,6 +8,7 @@ import { databaseError, httpError } from "../../platform/http/errors.js";
 import { DATASETS } from "./datasets.js";
 import { documentFilename, renderDocument } from "./render.js";
 import { istToday } from "../performance/periods.js";
+import { analyse, documentAiConfigured, planFromRequest } from "./ai.js";
 
 export const MAX_SECTIONS = 12;
 
@@ -15,6 +16,9 @@ const pick = (v, fn) => (typeof v === "function" ? fn(v) : v);
 
 /** Resolves one section request into SQL + parameters, or throws a 400 FRIDAY can act on. */
 export function planSection(request, contacts) {
+  // A query the report designer wrote (already checked by cleanFridaySql).
+  if (request.query)
+    return { sql: request.query, values: [], custom: true, columns: null, title: request.title || "Additional analysis", kind: "table", chart: null, total: false, note: null, contacts: false };
   const def = DATASETS[request.dataset];
   if (!def) throw httpError(400, "UNKNOWN_DATASET", `Unknown dataset ${request.dataset}.`);
   const p = { ...request.params };
@@ -60,6 +64,19 @@ async function readSections(client, plans) {
   await client.query(contacts ? "SET LOCAL ROLE dsu_friday_reader" : "SET LOCAL ROLE dsu_friday_safe");
   const sections = [];
   for (const plan of plans) {
+    if (plan.custom) {
+      // A designer-written query that fails is left out, not fatal.
+      await client.query("SAVEPOINT custom_query");
+      try {
+        const result = await client.query(`SELECT * FROM (\n${plan.sql}\n) AS q LIMIT ${CUSTOM_ROWS + 1}`);
+        await client.query("RELEASE SAVEPOINT custom_query");
+        const rows = result.rows.map(clean).slice(0, CUSTOM_ROWS);
+        if (rows.length) sections.push({ ...plan, rows, columns: inferColumns(result.fields, rows), truncated: result.rows.length > CUSTOM_ROWS });
+      } catch {
+        await client.query("ROLLBACK TO SAVEPOINT custom_query");
+      }
+      continue;
+    }
     let result;
     try {
       result = await client.query(plan.sql, plan.values);
@@ -72,10 +89,44 @@ async function readSections(client, plans) {
   return sections;
 }
 
-async function finish(spec, sections, format) {
+const CUSTOM_ROWS = 500;
+const ACRONYMS = { usn: "USN", ctc: "CTC", lpa: "LPA", cgpa: "CGPA", sgpa: "SGPA", pct: "%", id: "ID" };
+
+/** Column labels and types for a designer-written query, from its names and values. */
+export function inferColumns(fields, rows) {
+  return (fields ?? []).map((f) => {
+    const key = f.name;
+    const values = rows.map((r) => r[key]).filter((v) => v !== null && v !== undefined && v !== "");
+    const numeric = values.length > 0 && values.every((v) => typeof v !== "boolean" && !Number.isNaN(Number(v)) && !/^\d{4}-\d{2}-\d{2}/.test(String(v)));
+    const type = !numeric ? "text"
+      : /(pct|percent|percentage|rate|share)$/i.test(key) ? "pct"
+      : /(lpa|ctc|package|salary)/i.test(key) ? "lpa"
+      : values.every((v) => Number.isInteger(Number(v))) ? "int" : "num";
+    const label = key.split(/_+/).filter(Boolean).map((w, i) => ACRONYMS[w.toLowerCase()] ?? (i ? w : w[0].toUpperCase() + w.slice(1))).join(" ") || key;
+    return { key, label, type };
+  });
+}
+
+let columnCache = null;
+/** The friday views and columns the contact-safe role can read, for the report designer. */
+async function fridayColumns(client) {
+  if (columnCache && columnCache.at > Date.now() - 600000) return columnCache.text;
+  const { rows } = await client.query(
+    `SELECT c.table_name, string_agg(c.column_name || ' ' || c.data_type, ', ' ORDER BY c.ordinal_position) AS cols
+     FROM information_schema.columns c
+     WHERE c.table_schema = 'friday'
+       AND has_column_privilege('dsu_friday_safe', format('friday.%I', c.table_name), c.column_name, 'SELECT')
+     GROUP BY c.table_name ORDER BY c.table_name`);
+  const text = rows.map((r) => `- ${r.table_name}(${r.cols})`).join("\n");
+  columnCache = { at: Date.now(), text };
+  return text;
+}
+
+async function finish(spec, sections, format, analysis = null) {
   const doc = {
     title: spec.title,
     subtitle: spec.subtitle,
+    analysis,
     generatedAt: new Date().toISOString(),
     includesContacts: sections.some((s) => s.contacts),
     sections: sections.map(({ sql: _sql, values: _values, ...rest }) => rest),
@@ -87,21 +138,48 @@ async function finish(spec, sections, format) {
 const storedSpec = (spec, plans) => ({
   title: spec.title,
   subtitle: spec.subtitle ?? null,
-  sections: spec.sections.map((s) => ({ dataset: s.dataset, params: s.params ?? {} })),
+  ...(spec.request ? { request: spec.request } : {}),
+  sections: spec.sections.map((s) => (s.query ? { query: s.query, title: s.title } : { dataset: s.dataset, params: s.params ?? {} })),
   contacts: plans.some((p) => p.contacts),
 });
 
 /** An officer's on-request document. spec = { title, subtitle?, format, sections:[{dataset, params, title?, note?, chart?}], includeContacts } */
-export async function generateDocument(pool, actor, spec) {
+/**
+ * An officer's on-request document. Either an explicit spec
+ * { title, subtitle?, format, sections:[...], includeContacts } or a question
+ * { request, format, includeContacts }: the report designer plans the data
+ * (standard sections + its own read-only queries), the data is fetched live,
+ * and the analyst writes the answer from it before the file is built.
+ */
+export async function generateDocument(pool, actor, input, { env = process.env, request = fetch } = {}) {
+  let spec = input;
+  const question = input.request?.trim() || null;
+  if (question) {
+    const columns = await withActor(pool, actor, async (client) => {
+      await requireOfficer(client);
+      return fridayColumns(client);
+    });
+    const plan = await planFromRequest({ env, request, question, format: input.format, today: istToday(), columns })
+      .catch((error) => { throw httpError(error.statusCode ?? 502, "DOCUMENT_PLAN_FAILED", error.message); });
+    spec = { ...input, ...plan };
+  }
   if (!spec.sections?.length) throw httpError(400, "NO_SECTIONS", "Add at least one section.");
   if (spec.sections.length > MAX_SECTIONS) throw httpError(400, "TOO_MANY_SECTIONS", `Use at most ${MAX_SECTIONS} sections.`);
   const plans = spec.sections.map((s) => planSection(s, spec.includeContacts));
   const sections = await withActor(pool, actor, async (client) => {
-    const access = (await client.query("SELECT placement.officer_access() AS access").catch((e) => { throw databaseError(e); })).rows[0]?.access;
-    if (!access) throw httpError(403, "OFFICER_REQUIRED", "Placement Officer access is required.");
+    await requireOfficer(client);
     return readSections(client, plans);
   });
-  const { doc, file, filename } = await finish(spec, sections, spec.format);
+  if (!sections.length) throw httpError(422, "NO_DATA", "None of the data for this report could be read. Rephrase the request or name the batch.");
+  let analysis = null, analysisError = null;
+  if (question) {
+    try {
+      analysis = await analyse({ env, request, question, sections });
+    } catch (error) {
+      analysisError = error.message;
+    }
+  }
+  const { doc, file, filename } = await finish(spec, sections, spec.format, analysis);
   if (file.bytes.length > 15 * 1024 * 1024)
     throw httpError(413, "DOCUMENT_TOO_LARGE", "That document is over 15 MB. Narrow it down (a branch, fewer sections) or use Excel.");
   const id = await withActor(pool, actor, async (client) => {
@@ -117,16 +195,26 @@ export async function generateDocument(pool, actor, spec) {
   return {
     id, title: spec.title, format: spec.format, filename, size: file.bytes.length, includesContacts: doc.includesContacts,
     sections: sections.map((s) => ({ title: s.title, rows: s.rows.length })),
+    ...(question ? { analysis, ...(analysisError ? { analysisError } : {}) } : {}),
   };
 }
 
+async function requireOfficer(client) {
+  const access = (await client.query("SELECT placement.officer_access() AS access").catch((e) => { throw databaseError(e); })).rows[0]?.access;
+  if (!access) throw httpError(403, "OFFICER_REQUIRED", "Placement Officer access is required.");
+}
+
 /** A scheduled (shared) update, made by the server with no signed-in user. Returns the ids saved. */
-export async function generateScheduled(pool, { kind, spec, formats, start, end }) {
+export async function generateScheduled(pool, { kind, spec, formats, start, end, env = process.env, request = fetch }) {
   const plans = spec.sections.map((s) => planSection(s, false));
   const sections = await workerTransaction(pool, (client) => readSections(client, plans));
+  // A written summary when the analyst is configured; the update still goes out without one.
+  const analysis = documentAiConfigured(env)
+    ? await analyse({ env, request, question: `${spec.title}: summarise what happened and the current placement position.`, sections }).catch(() => null)
+    : null;
   const ids = [];
   for (const format of formats) {
-    const { file, filename } = await finish(spec, sections, format);
+    const { file, filename } = await finish(spec, sections, format, analysis);
     const id = await workerTransaction(pool, async (client) =>
       (await client.query(
         "SELECT placement.save_document($1,$2,$3,$4,$5,$6,$7,$8,false,$9,$10) AS id",

@@ -190,3 +190,75 @@ test("FRIDAY documents: officers only, contact-safe by default, owned, audited, 
   assert.equal(bell.length, 4); // 2 officers x (daily, weekly)
   assert.ok(bell.every((n) => n.href === "/placement/documents"));
 });
+
+test("a question is planned, fetched live and analysed; invented numbers and identifiers never get through", { timeout: 180000 }, async () => {
+  const { generateDocument } = await import("../src/modules/documents/service.js");
+  const { groundText } = await import("../src/modules/documents/ai.js");
+  const { db, pool } = await testDatabase();
+  const officer = randomUUID();
+  await db.query("INSERT INTO auth.users(id) VALUES($1)", [officer]);
+  await db.query("INSERT INTO placement.officers(user_id) VALUES($1)", [officer]);
+  const company = (await db.query("INSERT INTO placement.companies(name) VALUES('Acme') RETURNING id")).rows[0].id;
+  const drive = (await db.query(
+    "INSERT INTO placement.drives(company_id,title,package_lpa,academic_year,batch,rounds) VALUES($1,'SDE',12,'2025-26','2026',ARRAY['I']) RETURNING id", [company])).rows[0].id;
+  for (const [usn, gender, placed] of [["G1", "M", true], ["G2", "F", true], ["G3", "F", false]]) {
+    const id = (await db.query(
+      "INSERT INTO erp.students(enrollment_no,full_name,department_short_name,source_batch,source_hash) VALUES($1,$2,'CSE','2026','h') RETURNING id", [usn, `Secret Name ${usn}`])).rows[0].id;
+    await db.query("INSERT INTO erp.academics(student_id,cgpa,current_backlog) VALUES($1,8,0)", [id]);
+    await db.query("INSERT INTO erp.contacts(student_id,details) VALUES($1,$2)", [id, { gender, phoneStudent1: "9000000000" }]);
+    if (placed) {
+      const reg = (await db.query("INSERT INTO placement.registrations(drive_id,student_id,status) VALUES($1,$2,'placed') RETURNING id", [drive, id])).rows[0].id;
+      await db.query("INSERT INTO placement.offers(registration_id,package_lpa,status) VALUES($1,12,'offered')", [reg]);
+    }
+  }
+
+  const calls = [];
+  const reply = (content) => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(content) } }] }) });
+  const request = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    assert.deepEqual(body.provider, { data_collection: "deny" });
+    if (body.response_format.json_schema.name === "document_plan") {
+      assert.match(body.messages[0].content, /students\(.*gender/); // live column list
+      assert.doesNotMatch(body.messages[0].content, /- students\([^)]*\b(phone|whatsapp|father_mobile|personal_email|email)\b/); // student contacts hidden
+      const blank = { batch: null, branch: null, from: null, to: null, sql: null, title: null, chart: null };
+      return reply({
+        title: "Placement summary · 2026 batch", subtitle: null,
+        sections: [
+          { ...blank, dataset: "summary", batch: "2026" },
+          { ...blank, dataset: null, title: "Placement by gender",
+            sql: "SELECT s.gender, count(*) AS students, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM offers o WHERE o.student_id = s.id AND o.active)) AS placed FROM students s WHERE s.batch = '2026' GROUP BY 1 ORDER BY 1" },
+          { ...blank, dataset: null, title: "Names", sql: "SELECT usn, name FROM students" },
+          { ...blank, dataset: null, title: "Broken", sql: "SELECT nope FROM students" },
+          { ...blank, dataset: null, title: "Contacts", sql: "SELECT phone FROM students" },
+          { ...blank, dataset: null, title: "Sneaky", sql: "DELETE FROM students" },
+        ],
+      });
+    }
+    const user = body.messages[1].content;
+    assert.doesNotMatch(user, /Secret Name|G1|G2|9000000000/); // no identifiers reach the analyst
+    assert.match(user, /Placement by gender/);
+    return reply({
+      headline: "2 of 3 registered students are placed.",
+      summary: ["All 2 offers are at 12 LPA.", "The placement rate is 99.9 percent."],
+      findings: ["Female students: 1 of 2 placed.", "Average CTC is 12 LPA."],
+      concerns: [], recommendations: ["Engage the remaining unplaced eligible students."],
+    });
+  };
+
+  const out = await generateDocument(pool, officer, { request: "summarise 2026 placements", format: "pdf", includeContacts: false }, {
+    env: { OPENROUTER_DOCUMENT_API_KEY: "test" }, request,
+  });
+  assert.equal(calls.length, 2);
+  // Broken, contact and non-SELECT queries are left out; the names query runs (it is in the file, never shown to the analyst).
+  assert.deepEqual(out.sections.map((s) => s.title), ["Placement summary · 2026 batch", "Placement by gender", "Names"]);
+  assert.equal(out.analysis.headline, "2 of 3 registered students are placed.");
+  assert.deepEqual(out.analysis.summary, ["All 2 offers are at 12 LPA."]); // 99.9 is not in the data: dropped
+  assert.equal(out.analysis.findings.length, 2);
+  const saved = (await db.query("SELECT bytes, spec FROM placement.documents WHERE id = $1", [out.id])).rows[0];
+  assert.equal(saved.spec.request, "summarise 2026 placements");
+  assert.equal(Buffer.from(saved.bytes).subarray(0, 5).toString("latin1"), "%PDF-");
+
+  assert.equal(groundText("Placed 1,331 students in 2026 (3 branches)", new Set(["1331"])), true);
+  assert.equal(groundText("Placed 1,332 students", new Set(["1331"])), false);
+});

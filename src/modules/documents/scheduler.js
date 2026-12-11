@@ -79,7 +79,7 @@ export async function runDue(pool, { env = process.env, now = new Date() } = {})
   const day = addDays(today, -1);
   if (!(await exists(pool, "daily", day))) {
     const spec = dailySpec(day, today, batches);
-    const ids = await generateScheduled(pool, { kind: "daily", spec, formats: ["pdf", "xlsx"], start: day, end: day });
+    const ids = await generateScheduled(pool, { kind: "daily", spec, formats: ["pdf", "xlsx"], start: day, end: day, env });
     if (ids.length) {
       await announce(pool, "daily", "Daily placement update is ready", `${spec.title} (PDF and Excel) is in Reports.`);
       made.push({ kind: "daily", start: day, ids });
@@ -89,7 +89,7 @@ export async function runDue(pool, { env = process.env, now = new Date() } = {})
   const from = addDays(weekStart(today), -7);
   if (!(await exists(pool, "weekly", from))) {
     const spec = weeklySpec(from, addDays(from, 6), today, batches);
-    const ids = await generateScheduled(pool, { kind: "weekly", spec, formats: ["pdf", "pptx", "xlsx"], start: from, end: addDays(from, 6) });
+    const ids = await generateScheduled(pool, { kind: "weekly", spec, formats: ["pdf", "pptx", "xlsx"], start: from, end: addDays(from, 6), env });
     if (ids.length) {
       await announce(pool, "weekly", "Weekly placement update is ready", `${spec.title} (PDF, PowerPoint and Excel) is in Reports.`);
       made.push({ kind: "weekly", start: from, ids });
