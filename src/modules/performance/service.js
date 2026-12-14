@@ -61,7 +61,7 @@ export async function activity(client, outreachIds, limit = 400) {
  * companies approached in the window. Cohort: everything in that academic year.
  */
 export async function metrics(client, officerIds, { from, to, cohort = null }, today) {
-  const empty = () => ({ approached: 0, responded: 0, interested: 0, drives: 0, followUpsOverdue: 0, followUpsPending: 0, converted: 0, rejected: 0, pending: 0, cohortConverted: 0, offers: 0, placed: 0, followUpsDue: 0, followUpsMissed: 0, assisted: 0 });
+  const empty = () => ({ approached: 0, responded: 0, interested: 0, drives: 0, followUpsOverdue: 0, followUpsPending: 0, converted: 0, rejected: 0, pending: 0, cohortConverted: 0, offers: 0, placed: 0, followUpsDue: 0, followUpsMissed: 0, assisted: 0, leadsGiven: 0 });
   const out = new Map(officerIds.map((id) => [id, empty()]));
   if (!officerIds.length) return out;
   const set = (rows) => rows.forEach((r) => Object.assign(out.get(r.officer_id) ?? {}, Object.fromEntries(Object.entries(r).filter(([k]) => k !== "officer_id"))));
@@ -133,6 +133,17 @@ export async function metrics(client, officerIds, { from, to, cohort = null }, t
     cohort == null ? [officerIds, from, to] : [officerIds, cohort],
   );
   set(assisted.rows);
+
+  // Leads given: live drives other officers brought for companies this officer acquired.
+  const given = await client.query(
+    `SELECT lead_owner_id AS officer_id, count(*)::int AS "leadsGiven"
+     FROM placement.outreach_company_drives
+     WHERE lead_owner_id = ANY($1::uuid[]) AND submitted_by IS NOT NULL AND submitted_by <> lead_owner_id
+       AND published AND status <> 'cancelled' AND ${cohort == null ? "created_on BETWEEN $2 AND $3" : "cohort_year = $2"}
+     GROUP BY lead_owner_id`,
+    cohort == null ? [officerIds, from, to] : [officerIds, cohort],
+  );
+  set(given.rows);
 
   const follow = await followUps(client, officerIds, from, to, today);
   for (const f of follow) {
@@ -256,7 +267,7 @@ function department(officers, placedDistinct) {
     approached: sum((m) => m.approached), converted: sum((m) => m.converted), rejected: sum((m) => m.rejected),
     responded: sum((m) => m.responded), interested: sum((m) => m.interested), drives: sum((m) => m.drives),
     followUpsOverdue: sum((m) => m.followUpsOverdue), followUpsPending: sum((m) => m.followUpsPending),
-    pending: sum((m) => m.pending), cohortConverted: sum((m) => m.cohortConverted), offers: sum((m) => m.offers), assisted: sum((m) => m.assisted),
+    pending: sum((m) => m.pending), cohortConverted: sum((m) => m.cohortConverted), offers: sum((m) => m.offers), assisted: sum((m) => m.assisted), leadsGiven: sum((m) => m.leadsGiven),
     placed: placedDistinct, followUpsDue: sum((m) => m.followUpsDue), followUpsMissed: sum((m) => m.followUpsMissed),
   };
   return { ...d, ratio: ratio(d) };

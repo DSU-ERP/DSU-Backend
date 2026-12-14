@@ -42,11 +42,18 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   // Shared hosts identify nobody.
   ok(await act("ravi", "company.save", { name: "Borealis Labs", website: "https://www.linkedin.com/company/borealis" }));
   ok(await act("ravi", "company.save", { name: "Cobalt Works", website: "https://linkedin.com/company/cobalt" }));
+  // --- Acquisition: Asha registered Acme, so she owns it permanently.
   const lookup = ok(await call("GET", "placement/ownership/lookup?name=acme%20systems%20pvt%20ltd", "meera"));
   assert.equal(lookup.match.companyId, acme.id);
-  assert.equal(lookup.match.owned, false);
-
-  // --- Acquisition: Asha's outreach turns converted; she owns Acme permanently.
+  assert.equal(lookup.match.owned, true);
+  assert.equal(lookup.match.owner.id, asha);
+  // An unowned (older) company is acquired by the first converted outreach instead.
+  const legacy = (await db.query("INSERT INTO placement.companies(name) VALUES('Legacy Industries') RETURNING id")).rows[0].id;
+  const lo = ok(await call("POST", "placement/outreach", "meera", { companyId: legacy }), 201);
+  assert.equal(ok(await call("GET", `placement/companies/${legacy}/ownership`, "meera")).owned, false);
+  ok(await call("POST", `placement/outreach/${lo.id}`, "meera", { revision: lo.revision, status: "converted" }));
+  assert.equal(ok(await call("GET", `placement/companies/${legacy}/ownership`, "meera")).owner.id, meera);
+  // Her own outreach on the company she registered still counts as her acquisition.
   const outreach = ok(await call("POST", "placement/outreach", "asha", { companyId: acme.id }), 201);
   ok(await call("POST", `placement/outreach/${outreach.id}`, "asha", { revision: outreach.revision, status: "converted" }));
   const own = ok(await call("GET", `placement/companies/${acme.id}/ownership`, "ravi"));
@@ -55,7 +62,7 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   assert.equal(own.leadOwner.id, asha);
   assert.equal(own.acquiredCohort, year);
   assert.match(own.summary, /^Owned by Asha since/);
-  assert.equal(own.history[0].kind, "acquired");
+  assert.ok(own.history.some((h) => h.kind === "acquired"));
   const told = await db.query("SELECT count(*)::int n FROM erp.notifications WHERE recipient=$1 AND kind='ownership_acquired'", [asha]);
   assert.equal(told.rows[0].n, 1);
 
@@ -79,18 +86,22 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   // --- Ravi brings a drive for Acme: it cannot go live without Asha.
   const fields = { company_id: acme.id, title: "Graduate Engineer", package_lpa: "9", academic_year: academic, batch: String(year + 1),
     min_cgpa: "6", max_backlogs: "0", rounds: ["Interview"] };
-  const blocked = await act("ravi", "drive.save", { ...fields, published: true });
-  assert.equal(blocked.status, 409);
-  assert.equal(blocked.body.error.code, "APPROVAL_REQUIRED");
-  const drive = ok(await act("ravi", "drive.save", { ...fields, published: false }));
+  // Ticking "publish" saves it unpublished and asks Asha (notified) instead.
+  const drive = ok(await act("ravi", "drive.save", { ...fields, published: true }));
+  assert.equal(drive.published, false);
   assert.equal(drive.lead_owner_id, asha);
   assert.equal(drive.submitted_by, ravi);
-  const publish = await act("ravi", "drive.save", { ...fields, id: drive.id, revision: drive.revision, published: true });
-  assert.equal(publish.status, 409);
-
-  const req = ok(await call("POST", "placement/approvals", "ravi", { kind: "drive", driveId: drive.id, note: "Met their HR at the job fair." }));
+  const req = ok(await call("GET", "placement/approvals?box=sent", "ravi")).requests[0];
+  assert.equal(req.driveId, drive.id);
   assert.equal(req.status, "pending");
-  assert.equal((await call("POST", "placement/approvals", "ravi", { kind: "drive", driveId: drive.id })).status, 409);
+  // Trying again keeps the one waiting request; it still cannot go live.
+  const publish = ok(await act("ravi", "drive.save", { ...fields, id: drive.id, revision: drive.revision, published: true }));
+  assert.equal(publish.published, false);
+  assert.equal(ok(await call("GET", "placement/approvals?box=sent", "ravi")).requests.length, 1);
+  const open = await call("POST", "placement/approvals", "ravi", { kind: "drive", driveId: drive.id });
+  assert.equal(open.status, 409);
+  assert.equal(open.body.error.code, "REQUEST_OPEN");
+  drive.revision = publish.revision;
   const notice = (await db.query("SELECT title, body, href FROM erp.notifications WHERE recipient=$1 AND kind='ownership_request'", [asha])).rows[0];
   assert.match(notice.title, /Ravi asks to publish Graduate Engineer for Acme/);
   assert.match(notice.body, /9 LPA/);
@@ -174,6 +185,9 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   assert.equal(m(ravi).converted, 0);
   assert.equal(m(ravi).assisted, 1);
   assert.equal(m(asha).assisted, 0);
+  // Asha gave Ravi the lead: it counts in her "Leads given".
+  assert.equal(m(asha).leadsGiven, 1);
+  assert.equal(m(ravi).leadsGiven, 0);
   assert.ok(team.leaderboard.assisted.some((r) => r.officerId === ravi));
 
   // --- Chief overview is read-only and Chief-only.
@@ -199,7 +213,9 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   ok(await call("POST", `placement/approvals/${waiting.id}/withdraw`, "ravi"));
 
   // --- Hand-over: only the owner offers, only the receiver accepts; credit stays.
-  assert.deepEqual(ok(await call("GET", "placement/ownership/officers", "ravi")), []);
+  // Anyone who owns a company (Ravi registered Borealis) can pick who to hand it to.
+  assert.deepEqual(ok(await call("GET", "placement/ownership/officers", "ravi")).map((o) => o.name), ["Asha", "Chief", "Meera"]);
+  assert.deepEqual(ok(await call("GET", "placement/ownership/officers", "chief")), []);
   assert.deepEqual(ok(await call("GET", "placement/ownership/officers", "asha")).map((o) => o.name), ["Chief", "Meera", "Ravi"]);
   assert.equal((await call("POST", `placement/companies/${acme.id}/handover`, "chief", { officerId: ravi })).status, 403);
   const ho = ok(await call("POST", `placement/companies/${acme.id}/handover`, "asha", { officerId: meera, note: "Moving to admissions." }));
@@ -212,7 +228,10 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   // Credit for the existing drive is unchanged.
   assert.equal((await db.query("SELECT lead_owner_id FROM placement.drives WHERE id=$1", [drive.id])).rows[0].lead_owner_id, asha);
   // Asha can no longer publish for Acme; Meera can.
-  assert.equal((await act("asha", "drive.save", { ...fields, title: "Analyst", published: true })).status, 409);
+  const ashaDrive = ok(await act("asha", "drive.save", { ...fields, title: "Analyst", published: true }));
+  assert.equal(ashaDrive.published, false);
+  const toMeera = ok(await call("GET", "placement/approvals?box=incoming", "meera")).requests;
+  assert.ok(toMeera.some((r) => r.driveId === ashaDrive.id && r.status === "pending"));
   const meeraDrive = ok(await act("meera", "drive.save", { ...fields, title: "Analyst", published: true }));
   assert.equal(meeraDrive.lead_owner_id, asha);
   assert.equal(meeraDrive.approved_by, meera);

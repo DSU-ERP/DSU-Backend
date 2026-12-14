@@ -238,6 +238,9 @@ export async function importPlacementSheets(client, payload, { apply = false, sh
     companies.get(k).ids.push(c.id);
   }
   let newCompanies = 0;
+  // Companies first seen in a placement sheet are records, not acquisitions:
+  // registering them here does not make the importing officer their owner.
+  await q("SELECT set_config('placement.no_claim', 'on', true)");
   const companyFor = async (name) => {
     const k = companyKey(name);
     if (!companies.has(k)) {
