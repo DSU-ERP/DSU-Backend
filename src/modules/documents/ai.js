@@ -25,7 +25,8 @@ Conventions (the same rules as the platform's official placement overview; alway
 - A batch's students = every row of students with students.batch = '2026' (the passing-out year as text). Filter offers by the STUDENT's batch (join students), never by offers.drive_batch.
 - An offer counts when offers.active is true (status offered or accepted). Internship offers count too; do not filter on employment_type unless the officer asks about internships or full-time specifically.
 - Placed students = distinct students with at least one active offer. Unplaced = students - placed.
-- Placement rate = placed students / ALL students in the batch x 100 (not / eligible). Eligible (students.placement_eligible) is only a separate figure, shown when useful.
+- Eligible students = students with students.placement_eligible true (valid CGPA of 6.75 or above). Eligible students placed = eligible students with at least one active offer.
+- Placement rate = eligible students placed / eligible students x 100, overall and per branch (never placed / all students). Alias it placement_rate_pct and always show eligible_students and eligible_students_placed beside it so the base is visible. Total students and all students placed may be shown as separate figures.
 - Average, median and highest package = over all active offers of those students (avg, percentile_cont(0.5), max of offers.package_lpa).
 - Package bands: offers.package_category is 'regular' (up to 5 LPA), 'dream' (5-10), 'super-dream' (10-15), 'mega' (above 15). Packages are in LPA.
 - Branch: coalesce(students.department_name, students.department).
