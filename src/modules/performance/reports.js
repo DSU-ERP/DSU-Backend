@@ -27,7 +27,7 @@ export async function buildReportData(client, from, today = istToday()) {
   const lists = await client.query(
     `SELECT e.officer_id, e.company_name AS company, e.eff_status AS status, e.approached_on::text AS "approachedOn",
        e.eff_converted_on::text AS "convertedOn", e.rejected_on::text AS "rejectedOn", e.rejection_reason AS reason,
-       e.last_contact_on::text AS "lastContactOn"
+       e.last_contact_on::text AS "lastContactOn", e.new_business AS "newBusiness"
      FROM placement.outreach_effective e
      WHERE e.officer_id = ANY($1::uuid[]) AND (
        e.approached_on BETWEEN $2 AND $3 OR e.eff_converted_on BETWEEN $2 AND $3
@@ -39,6 +39,22 @@ export async function buildReportData(client, from, today = istToday()) {
   const missed = (await followUps(client, ids, from, to, today)).filter((f) => f.missed);
   const next = await upcoming(client, ids, addDays(to, 1), 14);
   const pick = (id) => (r) => (r.officer_id ?? r.officerId) === id;
+  // Owner approvals: what waits on each owner, and the week's decisions.
+  const waiting = (await client.query(
+    `SELECT o.current_owner_id AS officer_id, count(*)::int AS "toDecide",
+       count(*) FILTER (WHERE r.created_at < now() - interval '48 hours')::int AS delayed
+     FROM placement.publish_requests r JOIN placement.company_owners o ON o.company_id = r.company_id
+     WHERE r.status = 'pending' GROUP BY o.current_owner_id`,
+  )).rows;
+  const decided = (await client.query(
+    `SELECT count(*) FILTER (WHERE status = 'approved')::int AS approved, count(*) FILTER (WHERE status = 'rejected')::int AS rejected,
+       count(*) FILTER (WHERE status = 'changes_requested')::int AS "changesRequested"
+     FROM placement.publish_requests
+     WHERE decided_at IS NOT NULL AND ((decided_at AT TIME ZONE 'UTC') + interval '5 hours 30 minutes')::date BETWEEN $1 AND $2`,
+    [from, to],
+  )).rows[0];
+  const pendingNow = waiting.reduce((n, w) => n + w.toDecide, 0);
+  const delayedNow = waiting.reduce((n, w) => n + w.delayed, 0);
 
   const officers = team.officers.map((o) => {
     const mine = lists.rows.filter(pick(o.id));
@@ -53,7 +69,8 @@ export async function buildReportData(client, from, today = istToday()) {
       target: o.target,
       achievement: o.achievement,
       approached: mine.filter((r) => r.approachedOn >= from && r.approachedOn <= to).map((r) => ({ company: r.company, status: r.status })),
-      converted: mine.filter((r) => r.convertedOn && r.convertedOn >= from && r.convertedOn <= to).map((r) => ({ company: r.company, on: r.convertedOn })),
+      converted: mine.filter((r) => r.newBusiness && r.convertedOn && r.convertedOn >= from && r.convertedOn <= to).map((r) => ({ company: r.company, on: r.convertedOn })),
+      approvals: { toDecide: waiting.find(pick(o.id))?.toDecide ?? 0, delayed: waiting.find(pick(o.id))?.delayed ?? 0 },
       lost: mine.filter((r) => r.status === "rejected" && r.rejectedOn >= from && r.rejectedOn <= to).map((r) => ({ company: r.company, reason: r.reason })),
       stale: mine
         .filter((r) => ["approached", "responded", "interested"].includes(r.status) && r.approachedOn <= addDays(to, -STALE_OPEN_DAYS))
@@ -76,6 +93,7 @@ export async function buildReportData(client, from, today = istToday()) {
     department: team.department,
     previousDepartment: team.previousDepartment,
     leaderboard: team.leaderboard,
+    approvals: { ...decided, pending: pendingNow, delayed: delayedNow },
     officers,
   };
 }
@@ -240,6 +258,12 @@ export function createTeamReportScheduler({ pool, env, request = fetch }) {
       await workerTransaction(pool, (client) => client.query("SELECT placement.send_outreach_reminders($1)", [today])).catch((error) =>
         console.error(JSON.stringify({ event: "outreach_reminders_failed", code: error?.code })),
       );
+    // Owner approval reminders (never an approval), from 8 AM IST, once a day per request.
+    if (istHourNow() >= 8)
+      await workerTransaction(pool, (client) => client.query("SELECT placement.send_ownership_reminders($1)", [today])).catch((error) =>
+        console.error(JSON.stringify({ event: "ownership_reminders_failed", code: error?.code })),
+      );
+    await workerTransaction(pool, (client) => client.query("DELETE FROM friday_exec.viewers WHERE created_at < now() - interval '1 day'")).catch(() => {});
     // Monday before the hour: wait. Any later day: catch up if the week was missed.
     if (running || (today === weekStart(today) && istHourNow() < hour)) return;
     try {

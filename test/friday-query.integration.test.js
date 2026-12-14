@@ -153,14 +153,14 @@ test("FRIDAY query runs read-only over the friday views for officers only", { ti
   ]);
   assert.deepEqual(await rows(`SELECT s.usn, m.platform, m.metric, m.section, m.value_number
     FROM platform_metrics m JOIN students s ON s.id=m.student_id ORDER BY s.usn, m.platform, m.metric`), [
-    { usn: "U2", platform: "github", metric: "activity.current_streak", section: "activity", value_number: "5" },
-    { usn: "U2", platform: "github", metric: "contributions.lines_added_52w", section: "activity", value_number: "5000" },
-    { usn: "U2", platform: "github", metric: "contributions.total_12m", section: "activity", value_number: "340" },
+    { usn: "U2", platform: "github", metric: "activity.current_streak", section: "activity", value_number: 5 },
+    { usn: "U2", platform: "github", metric: "contributions.lines_added_52w", section: "activity", value_number: 5000 },
+    { usn: "U2", platform: "github", metric: "contributions.total_12m", section: "activity", value_number: 340 },
     { usn: "U2", platform: "github", metric: "languages.top", section: "platforms", value_number: null },
-    { usn: "U2", platform: "github", metric: "repos.public", section: "platforms", value_number: "12" },
-    { usn: "U2", platform: "leetcode", metric: "problems.hard", section: "platforms", value_number: "40" },
-    { usn: "U2", platform: "leetcode", metric: "problems.solved", section: "platforms", value_number: "420" },
-    { usn: "U3", platform: "github", metric: "contributions.total_12m", section: "activity", value_number: "150" },
+    { usn: "U2", platform: "github", metric: "repos.public", section: "platforms", value_number: 12 },
+    { usn: "U2", platform: "leetcode", metric: "problems.hard", section: "platforms", value_number: 40 },
+    { usn: "U2", platform: "leetcode", metric: "problems.solved", section: "platforms", value_number: 420 },
+    { usn: "U3", platform: "github", metric: "contributions.total_12m", section: "activity", value_number: 150 },
   ]);
   assert.deepEqual(await rows("SELECT label FROM platform_metrics WHERE metric='repos.public'"), [{ label: "Public repositories" }]);
   assert.deepEqual(await rows(`SELECT s.usn, l.problems_solved, l.hard_solved FROM leetcode_stats l JOIN students s ON s.id=l.student_id
@@ -181,6 +181,32 @@ test("FRIDAY query runs read-only over the friday views for officers only", { ti
     (SELECT json_agg(p) FROM github_projects p) p, (SELECT json_agg(g) FROM github_stats g) g`));
   for (const secret of ["ciphertext", "secret provider detail", "u2-kaggle", "2026-12-01", "u1-gh", "u3-gh", "https://github.com"])
     assert.ok(!everything.includes(secret), secret);
+
+  // The query cannot leave the FRIDAY role (security audit 2026-12-12): role
+  // switches are refused inside the sandbox function, directly or nested.
+  for (const sql of [
+    "SELECT set_config('role', 'dsu_api', true) AS r",
+    "SELECT set_config('role', 'dsu_api', false) AS r, (SELECT count(*) FROM erp.academics) n",
+    "SELECT query_to_xml('SET ROLE dsu_api', false, false, '') AS x",
+    "SELECT query_to_xml('SELECT * FROM erp.academics', false, false, '') AS x",
+    "SELECT query_to_xml('select set_config(''role'',''dsu_api'',true)', false, false, '') AS x",
+    "SELECT * FROM friday_exec.viewers",
+    "SELECT r FROM friday_exec.run_safe('SELECT 1', 5) r",
+  ]) {
+    const res = await ask("full", sql);
+    assert.equal(res.statusCode, 400, `${sql}\n${res.body}`);
+  }
+  // Forging the officer identity changes nothing: the views read the viewer row.
+  const company = (await db.query("INSERT INTO placement.companies(name) VALUES('Synthetic Outreach Co') RETURNING id")).rows[0].id;
+  await db.query("INSERT INTO placement.outreach(company_id, officer_id, cohort_year, approached_on) VALUES($1,$2,2026,current_date)", [company, full]);
+  const forged = await ask("standard", `SELECT o.company, set_config('app.user_id', '${full}', true) AS a,
+    set_config('request.jwt.claims', '{"sub":"${full}"}', true) AS b FROM outreach o`);
+  assert.equal(forged.statusCode, 200, forged.body);
+  assert.equal(forged.json().data.rowCount, 0);
+  const forged2 = await ask("standard", `WITH f AS (SELECT set_config('app.user_id', '${full}', true)) SELECT o.company FROM f, outreach o`);
+  assert.equal(forged2.json().data?.rowCount ?? 0, 0);
+  assert.equal((await ask("full", "SELECT company FROM outreach")).json().data.rowCount, 1);
+  assert.equal((await ask("standard", "SELECT name FROM officers")).json().data.rowCount, 1);
 
   // Students and signed-out users cannot use it.
   assert.equal((await ask("student", "SELECT 1")).statusCode, 403);

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { withActor } from "../../integrations/supabase/db.js";
-import { httpError } from "../../platform/http/errors.js";
+import { databaseError, httpError } from "../../platform/http/errors.js";
 import { addDays, cohortLabel, cohortYear, isDay, istToday, weekStart } from "./periods.js";
 import {
   activity, companyChoices, createOutreach, deleteOutreach, getOutreach, officerAccess, officerSummary, outreachRows,
@@ -24,11 +24,21 @@ const recruiter = {
 
 /** Runs fn for a signed-in placement officer; anyone else gets 403. */
 async function asOfficer(pool, actor, fn) {
-  return withActor(pool, actor, async (client) => {
-    const access = await officerAccess(client);
-    if (!access) throw httpError(403, "OFFICER_ONLY", "This is available to placement officers only.");
-    return fn(client, access);
-  });
+  try {
+    return await withActor(pool, actor, async (client) => {
+      const access = await officerAccess(client);
+      if (!access) throw httpError(403, "OFFICER_ONLY", "This is available to placement officers only.");
+      return fn(client, access);
+    });
+  } catch (raw) {
+    const error = databaseError(raw);
+    // Outreach on a company another officer owns: refused, and recorded for the Chief.
+    if (error.code === "COMPANY_OWNED" && error.subject)
+      await withActor(pool, actor, (client) =>
+        client.query("SELECT placement.record_conflict($1, 'outreach_blocked', '{}'::jsonb)", [error.subject]),
+      ).catch(() => {});
+    throw error;
+  }
 }
 
 /** Runs fn for the Chief Placement Officer (full access) only. */

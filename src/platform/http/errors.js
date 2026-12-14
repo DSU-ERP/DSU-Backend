@@ -25,5 +25,11 @@ export function databaseError(error) {
     PT429: 429,
   };
   const status = statuses[error.code];
-  return status ? httpError(status, error.code, error.message) : error;
+  if (!status) return error;
+  // A database function may name a precise reason in HINT (e.g. APPROVAL_REQUIRED).
+  const code = typeof error.hint === "string" && /^[A-Z][A-Z_]{2,40}$/.test(error.hint) ? error.hint : error.code;
+  const out = httpError(status, code, error.message);
+  // DETAIL carries the id of the record the reason is about (never user data).
+  if (typeof error.detail === "string" && /^[0-9a-f-]{36}$/i.test(error.detail)) out.subject = error.detail;
+  return out;
 }

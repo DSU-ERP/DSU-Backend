@@ -4,6 +4,7 @@
 // is saved in a second, normal transaction through placement.save_document.
 import { withActor } from "../../integrations/supabase/db.js";
 import { workerTransaction } from "../intelligence/sync.js";
+import { enterFridaySandbox, runFridaySelect } from "../portal/friday-sandbox.js";
 import { databaseError, httpError } from "../../platform/http/errors.js";
 import { DATASETS } from "./datasets.js";
 import { documentFilename, renderDocument } from "./render.js";
@@ -55,23 +56,24 @@ function clean(row) {
   return out;
 }
 
-/** Runs the planned sections on a client already inside a transaction. */
-async function readSections(client, plans, failures = []) {
+/**
+ * Runs the planned sections on a client already inside a transaction.
+ * Model-written SQL runs in the FRIDAY sandbox (friday-sandbox.js); the fixed
+ * dataset queries are this module's own SQL and run as the FRIDAY role.
+ */
+async function readSections(client, plans, failures = [], viewer = {}) {
   const contacts = plans.some((p) => p.contacts);
-  await client.query("SET LOCAL transaction_read_only = on");
-  await client.query("SET LOCAL statement_timeout = '20s'");
-  await client.query("SET LOCAL search_path = friday, pg_catalog");
-  await client.query(contacts ? "SET LOCAL ROLE dsu_friday_reader" : "SET LOCAL ROLE dsu_friday_safe");
+  await enterFridaySandbox(client, { actor: viewer.actor ?? null, access: viewer.access ?? null, timeout: "20s" });
   const sections = [];
   for (const plan of plans) {
     if (plan.custom) {
       // A designer-written query that fails is left out, not fatal.
       await client.query("SAVEPOINT custom_query");
       try {
-        const result = await client.query(`SELECT * FROM (\n${plan.sql}\n) AS q LIMIT ${CUSTOM_ROWS + 1}`);
+        const result = await runFridaySelect(client, plan.sql, { role: contacts ? "reader" : "safe", maxRows: CUSTOM_ROWS + 1 });
         await client.query("RELEASE SAVEPOINT custom_query");
         const rows = result.rows.map(clean).slice(0, CUSTOM_ROWS);
-        const columns = inferColumns(result.fields, rows);
+        const columns = inferColumns(result.columns.map((name) => ({ name })), rows);
         // Marked as containing contacts only when a contact column was actually returned.
         const hasContacts = plan.contacts && columns.some((col) => CONTACT_KEYS.test(col.key));
         sections.push({ ...plan, rows, columns, contacts: hasContacts, ...fitLayout(plan, rows, columns), truncated: result.rows.length > CUSTOM_ROWS });
@@ -83,7 +85,9 @@ async function readSections(client, plans, failures = []) {
     }
     let result;
     try {
+      await client.query(contacts ? "SET LOCAL ROLE dsu_friday_reader" : "SET LOCAL ROLE dsu_friday_safe");
       result = await client.query(plan.sql, plan.values);
+      await client.query("RESET ROLE");
     } catch (error) {
       throw databaseError(error);
     }
@@ -196,15 +200,16 @@ export async function generateDocument(pool, actor, input, { env = process.env, 
   const plans = spec.sections.map((s) => planSection(s, spec.includeContacts));
   const failures = [];
   let sections = await withActor(pool, actor, async (client) => {
-    await requireOfficer(client);
-    return readSections(client, plans, failures);
+    const access = await requireOfficer(client);
+    return readSections(client, plans, failures, { actor, access });
   });
   if (question && failures.length) {
     // One repair round: the model sees the database's error and corrects its query.
     const fixed = (await Promise.all(failures.map((f) =>
       repairSection({ env, request, question, columns, section: f.plan.source, error: f.error })))).filter(Boolean);
     if (fixed.length) {
-      const again = await withActor(pool, actor, async (client) => readSections(client, fixed.map((s) => planSection(s, spec.includeContacts))));
+      const again = await withActor(pool, actor, async (client) =>
+        readSections(client, fixed.map((s) => planSection(s, spec.includeContacts)), [], { actor, access: await requireOfficer(client) }));
       const order = new Map(plans.map((p, i) => [p.title, i]));
       sections = [...sections, ...again].sort((a, b) => (order.get(a.title) ?? 99) - (order.get(b.title) ?? 99));
     }
@@ -241,6 +246,7 @@ export async function generateDocument(pool, actor, input, { env = process.env, 
 async function requireOfficer(client) {
   const access = (await client.query("SELECT placement.officer_access() AS access").catch((e) => { throw databaseError(e); })).rows[0]?.access;
   if (!access) throw httpError(403, "OFFICER_REQUIRED", "Placement Officer access is required.");
+  return access;
 }
 
 /** A scheduled (shared) update, made by the server with no signed-in user. Returns the ids saved. */

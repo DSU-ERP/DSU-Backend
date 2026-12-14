@@ -1,12 +1,15 @@
 // FRIDAY's open-ended database lookup for placement officers. The model writes
-// one SELECT over the friday.* views; it runs as dsu_friday_reader in a
+// one SELECT over the friday.* views; it runs inside friday_exec.run_reader
+// (owned by dsu_friday_reader, which can read only the friday schema) in a
 // read-only transaction with a short timeout and a row cap, after the caller is
-// confirmed as an active officer. The role can read only the friday schema, so
-// tables, auth data and fees stay out of reach even if the SQL tries.
+// confirmed as an active officer. Inside that function the SQL cannot switch
+// role, and the views know the officer from a row it cannot forge
+// (friday-sandbox.js), so tables, auth data and fees stay out of reach.
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { withActor } from "../../integrations/supabase/db.js";
 import { databaseError, httpError } from "../../platform/http/errors.js";
+import { enterFridaySandbox, runFridaySelect } from "./friday-sandbox.js";
 
 export const MAX_ROWS = 200;
 const MAX_SQL = 6000;
@@ -43,17 +46,14 @@ export function registerFridayQueryRoutes(api, { pool }) {
           throw databaseError(error);
         }
         if (!access) throw httpError(403, "OFFICER_REQUIRED", "Placement Officer access is required.");
-        await client.query("SET LOCAL transaction_read_only = on");
-        await client.query("SET LOCAL statement_timeout = '8s'");
-        await client.query("SET LOCAL search_path = friday, pg_catalog");
-        await client.query("SET LOCAL ROLE dsu_friday_reader");
+        await enterFridaySandbox(client, { actor: req.actor.id, access, timeout: "8s" });
         try {
-          const result = await client.query(`SELECT * FROM (\n${sql}\n) AS friday_result LIMIT ${MAX_ROWS + 1}`);
+          const result = await runFridaySelect(client, sql, { role: "reader", maxRows: MAX_ROWS + 1 });
           const rows = result.rows.slice(0, MAX_ROWS);
           // The web client expects every backend response wrapped in `data`.
           return {
             data: {
-              columns: (result.fields ?? []).map((f) => f.name),
+              columns: result.columns,
               rows,
               rowCount: rows.length,
               truncated: result.rows.length > MAX_ROWS,

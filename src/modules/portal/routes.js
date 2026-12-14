@@ -86,16 +86,26 @@ export function registerPortalRoutes(api, { pool }) {
       .object({ payload: z.record(z.string(), z.json()), requestId: z.uuid() })
       .strict()
       .parse(req.body);
-    return withActor(pool, req.actor.id, async (client) => {
-      try {
+    try {
+      return await withActor(pool, req.actor.id, async (client) => {
         const { rows } = await client.query(
           "SELECT public.dsu_placement_mutate($1,$2::jsonb,$3::uuid) AS result",
           [action, JSON.stringify(payload), requestId],
         );
         return rows[0].result;
-      } catch (error) {
-        throw databaseError(error);
-      }
-    });
+      });
+    } catch (raw) {
+      const error = databaseError(raw);
+      // A refused duplicate registration or publish on an owned company is
+      // recorded for the Chief's conflict list, in its own transaction.
+      const kind = { COMPANY_EXISTS: "duplicate_blocked", APPROVAL_REQUIRED: "publish_blocked" }[error.code];
+      if (kind && error.subject)
+        await withActor(pool, req.actor.id, (client) =>
+          client.query("SELECT placement.record_conflict($1, $2, $3::jsonb)", [
+            error.subject, kind, JSON.stringify({ name: typeof payload.name === "string" ? payload.name : "" }),
+          ]),
+        ).catch(() => {});
+      throw error;
+    }
   });
 }

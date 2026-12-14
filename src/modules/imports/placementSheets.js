@@ -241,8 +241,18 @@ export async function importPlacementSheets(client, payload, { apply = false, sh
   const companyFor = async (name) => {
     const k = companyKey(name);
     if (!companies.has(k)) {
-      const { rows } = await q("INSERT INTO placement.companies(name) VALUES($1) RETURNING id", [name.slice(0, 200)]);
-      companies.set(k, { name: name.slice(0, 200), ids: [rows[0].id] }); newCompanies++;
+      // The database refuses a company already registered under this name, a
+      // former name or the same domain (COMPANY_EXISTS, DETAIL = its id): use that one.
+      await q("SAVEPOINT import_company");
+      try {
+        const { rows } = await q("INSERT INTO placement.companies(name) VALUES($1) RETURNING id", [name.slice(0, 200)]);
+        await q("RELEASE SAVEPOINT import_company");
+        companies.set(k, { name: name.slice(0, 200), ids: [rows[0].id] }); newCompanies++;
+      } catch (error) {
+        if (error?.hint !== "COMPANY_EXISTS" || !/^[0-9a-f-]{36}$/i.test(error.detail || "")) throw error;
+        await q("ROLLBACK TO SAVEPOINT import_company");
+        companies.set(k, { name: name.slice(0, 200), ids: [error.detail] });
+      }
     }
     return companies.get(k);
   };

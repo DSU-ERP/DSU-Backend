@@ -3,6 +3,12 @@
 // When a new migration adds something the API depends on, add it here.
 const required = [
   ["table", "placement", "news_reports", null],
+  // 202612140001_company_ownership.sql, 202612140002_friday_query_sandbox.sql
+  ["table", "placement", "company_owners", null],
+  ["table", "placement", "publish_requests", null],
+  ["function", "placement", "decide_publish_request", null],
+  ["column", "placement", "drives", "lead_owner_id"],
+  ["function", "friday_exec", "run_reader", null],
   ["function", "placement", "officer_access", null],
   ["function", "student", "clear_platform_data", null],
   ["table", "student", "profiles", null],

@@ -61,7 +61,7 @@ export async function activity(client, outreachIds, limit = 400) {
  * companies approached in the window. Cohort: everything in that academic year.
  */
 export async function metrics(client, officerIds, { from, to, cohort = null }, today) {
-  const empty = () => ({ approached: 0, responded: 0, interested: 0, drives: 0, followUpsOverdue: 0, followUpsPending: 0, converted: 0, rejected: 0, pending: 0, cohortConverted: 0, offers: 0, placed: 0, followUpsDue: 0, followUpsMissed: 0 });
+  const empty = () => ({ approached: 0, responded: 0, interested: 0, drives: 0, followUpsOverdue: 0, followUpsPending: 0, converted: 0, rejected: 0, pending: 0, cohortConverted: 0, offers: 0, placed: 0, followUpsDue: 0, followUpsMissed: 0, assisted: 0 });
   const out = new Map(officerIds.map((id) => [id, empty()]));
   if (!officerIds.length) return out;
   const set = (rows) => rows.forEach((r) => Object.assign(out.get(r.officer_id) ?? {}, Object.fromEntries(Object.entries(r).filter(([k]) => k !== "officer_id"))));
@@ -69,26 +69,26 @@ export async function metrics(client, officerIds, { from, to, cohort = null }, t
   const companies = cohort == null
     ? await client.query(
         `SELECT officer_id,
-           count(*) FILTER (WHERE approached_on BETWEEN $2 AND $3)::int AS approached,
-           count(*) FILTER (WHERE eff_converted_on BETWEEN $2 AND $3)::int AS converted,
-           count(*) FILTER (WHERE eff_status = 'rejected' AND rejected_on BETWEEN $2 AND $3)::int AS rejected,
+           count(*) FILTER (WHERE new_business AND approached_on BETWEEN $2 AND $3)::int AS approached,
+           count(*) FILTER (WHERE new_business AND eff_converted_on BETWEEN $2 AND $3)::int AS converted,
+           count(*) FILTER (WHERE new_business AND eff_status = 'rejected' AND rejected_on BETWEEN $2 AND $3)::int AS rejected,
            count(*) FILTER (WHERE eff_status IN ('approached','responded','interested') AND approached_on <= $3)::int AS pending,
-           count(*) FILTER (WHERE approached_on BETWEEN $2 AND $3 AND eff_converted_on <= $4)::int AS "cohortConverted",
-           count(*) FILTER (WHERE approached_on BETWEEN $2 AND $3 AND eff_responded_on <= $4)::int AS responded,
-           count(*) FILTER (WHERE approached_on BETWEEN $2 AND $3 AND eff_interested_on <= $4)::int AS interested,
+           count(*) FILTER (WHERE new_business AND approached_on BETWEEN $2 AND $3 AND eff_converted_on <= $4)::int AS "cohortConverted",
+           count(*) FILTER (WHERE new_business AND approached_on BETWEEN $2 AND $3 AND eff_responded_on <= $4)::int AS responded,
+           count(*) FILTER (WHERE new_business AND approached_on BETWEEN $2 AND $3 AND eff_interested_on <= $4)::int AS interested,
            count(*) FILTER (WHERE eff_status IN ('approached','responded','interested') AND follow_up_on < $4)::int AS "followUpsOverdue",
            count(*) FILTER (WHERE eff_status IN ('approached','responded','interested') AND follow_up_on >= $4)::int AS "followUpsPending"
          FROM placement.outreach_effective WHERE officer_id = ANY($1::uuid[]) GROUP BY officer_id`,
         [officerIds, from, to, today],
       )
     : await client.query(
-        `SELECT officer_id, count(*)::int AS approached,
-           count(*) FILTER (WHERE eff_status = 'converted')::int AS converted,
-           count(*) FILTER (WHERE eff_status = 'rejected')::int AS rejected,
+        `SELECT officer_id, count(*) FILTER (WHERE new_business)::int AS approached,
+           count(*) FILTER (WHERE new_business AND eff_status = 'converted')::int AS converted,
+           count(*) FILTER (WHERE new_business AND eff_status = 'rejected')::int AS rejected,
            count(*) FILTER (WHERE eff_status IN ('approached','responded','interested'))::int AS pending,
-           count(*) FILTER (WHERE eff_status = 'converted')::int AS "cohortConverted",
-           count(*) FILTER (WHERE eff_responded_on IS NOT NULL)::int AS responded,
-           count(*) FILTER (WHERE eff_interested_on IS NOT NULL)::int AS interested,
+           count(*) FILTER (WHERE new_business AND eff_status = 'converted')::int AS "cohortConverted",
+           count(*) FILTER (WHERE new_business AND eff_responded_on IS NOT NULL)::int AS responded,
+           count(*) FILTER (WHERE new_business AND eff_interested_on IS NOT NULL)::int AS interested,
            count(*) FILTER (WHERE eff_status IN ('approached','responded','interested') AND follow_up_on < $3)::int AS "followUpsOverdue",
            count(*) FILTER (WHERE eff_status IN ('approached','responded','interested') AND follow_up_on >= $3)::int AS "followUpsPending"
          FROM placement.outreach_effective WHERE officer_id = ANY($1::uuid[]) AND cohort_year = $2 GROUP BY officer_id`,
@@ -121,6 +121,18 @@ export async function metrics(client, officerIds, { from, to, cohort = null }, t
     cohort == null ? [officerIds, from, to] : [officerIds, cohort],
   );
   set(drives.rows);
+
+  // Assisted recruitment: live drives an officer brought for a company someone
+  // else acquired. Credited separately; never a new acquisition.
+  const assisted = await client.query(
+    `SELECT submitted_by AS officer_id, count(*)::int AS assisted
+     FROM placement.outreach_company_drives
+     WHERE submitted_by = ANY($1::uuid[]) AND lead_owner_id IS NOT NULL AND lead_owner_id <> submitted_by
+       AND published AND status <> 'cancelled' AND ${cohort == null ? "created_on BETWEEN $2 AND $3" : "cohort_year = $2"}
+     GROUP BY submitted_by`,
+    cohort == null ? [officerIds, from, to] : [officerIds, cohort],
+  );
+  set(assisted.rows);
 
   const follow = await followUps(client, officerIds, from, to, today);
   for (const f of follow) {
@@ -233,6 +245,7 @@ export function leaderboard(officers) {
     ratio: rank(officers, (o) => (o.ratio?.ranked ? o.ratio.value : null)),
     converted: rank(officers, (o) => o.metrics.converted),
     placed: rank(officers, (o) => o.metrics.placed),
+    assisted: rank(officers, (o) => o.metrics.assisted),
     target: rank(officers, (o) => o.achievement?.percent ?? null),
   };
 }
@@ -243,7 +256,7 @@ function department(officers, placedDistinct) {
     approached: sum((m) => m.approached), converted: sum((m) => m.converted), rejected: sum((m) => m.rejected),
     responded: sum((m) => m.responded), interested: sum((m) => m.interested), drives: sum((m) => m.drives),
     followUpsOverdue: sum((m) => m.followUpsOverdue), followUpsPending: sum((m) => m.followUpsPending),
-    pending: sum((m) => m.pending), cohortConverted: sum((m) => m.cohortConverted), offers: sum((m) => m.offers),
+    pending: sum((m) => m.pending), cohortConverted: sum((m) => m.cohortConverted), offers: sum((m) => m.offers), assisted: sum((m) => m.assisted),
     placed: placedDistinct, followUpsDue: sum((m) => m.followUpsDue), followUpsMissed: sum((m) => m.followUpsMissed),
   };
   return { ...d, ratio: ratio(d) };
@@ -361,10 +374,14 @@ export async function weeklyTrend(client, officerId, today, weeks = 8) {
   return out;
 }
 
-/** Companies to pick from when logging an approach, marked when already owned this cohort. */
+/**
+ * Companies to pick from when logging an approach: marked when another officer
+ * handles them this cohort, or when someone else owns them permanently.
+ */
 export async function companyChoices(client, officerId, cohort) {
   const { rows } = await client.query(
-    `SELECT c.id, c.name, o.officer_id = $1 AS mine, o.id IS NOT NULL AS taken,
+    `SELECT c.id, c.name, o.officer_id = $1 AS mine, (o.id IS NOT NULL OR (c.owner_id IS NOT NULL AND c.owner_id <> $1)) AS taken,
+       coalesce(c.owner_id = $1, false) AS "ownedByMe", c.owner_id IS NOT NULL AS owned,
        EXISTS (SELECT 1 FROM placement.outreach_company_drives d WHERE d.company_id = c.id AND d.status <> 'cancelled'
                AND d.cohort_year = $2) AS "hasDrive"
      FROM placement.outreach_companies c LEFT JOIN placement.outreach o ON o.company_id = c.id AND o.cohort_year = $2
