@@ -1,8 +1,11 @@
 // Renders a built document (title + sections of rows) as PDF, PowerPoint or
-// Excel in one DSU layout modelled on the placement cell's own decks: navy
-// title band, yellow rule, tables with a navy header row, charts beside data.
+// Excel. PDFs follow the official DSU template (see the PDF section); decks
+// and workbooks use the placement cell's navy layout with a navy header row.
 // Renderers only format what the database returned; they never compute data.
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import ExcelJS from "exceljs";
 import PDFDocument from "pdfkit";
 import PptxGenJS from "pptxgenjs";
@@ -23,9 +26,11 @@ const C = {
   zebra: "F4F6FA",
   white: "FFFFFF",
 };
-// Validated (dataviz validator): two series, and the ordinal Regular..Mega ramp.
-const PAIR = ["1F4E9C", "B57400"];
-const RAMP = ["B4D3EE", "5B9BD5", "1F5FAF", "0A2559"];
+// Chart colours from the DSU template: its blue with a deepened amber for two
+// series (both at least 3:1 on white), and the ordinal Regular..Mega ramp in
+// steps of the template blue ending on its navy.
+const PAIR = ["4472C4", "C9761E"];
+const RAMP = ["BDD0EE", "8EAADB", "4472C4", "1F3864"];
 const seriesColors = (chart) => (chart.type === "stacked" ? RAMP : PAIR).slice(0, chart.values.length);
 
 // ------------------------------------------------------------------ values
@@ -53,7 +58,7 @@ function stamp(doc) {
 }
 
 const footerText = (doc) =>
-  `Dayananda Sagar University · Placement Cell · Generated ${stamp(doc)}${doc.includesContacts ? " · Contains student contact details: handle as confidential" : " · Internal"}`;
+  `Dayananda Sagar University · Training & Placement Cell · Generated ${stamp(doc)}${doc.includesContacts ? " · Contains student contact details: handle as confidential" : " · Internal"}`;
 
 // The analyst's write-up, in reading order. Empty groups are left out.
 export function analysisBlocks(analysis) {
@@ -66,87 +71,173 @@ export function analysisBlocks(analysis) {
 }
 
 // ------------------------------------------------------------------ PDF
-// Standard PDF fonts are WinAnsi only; anything else would render as garbage.
-const pdfSafe = (s) => String(s).replace(/[^\x20-\x7E -ÿ–—‘’“”•·]/g, "?");
+// Every PDF follows the official DSU template (PdfFormate.pptx): 4:3 pages,
+// the DSU logo top left beside a blue header bar that carries the page title,
+// a cover with the campus photo and a navy band, and Calibri metrics (set in
+// Carlito, its open metric-compatible twin, bundled under the SIL OFL).
+const ASSETS = fileURLToPath(new URL("./assets/", import.meta.url));
+const asset = (name) => join(ASSETS, name);
+const T = {
+  bar: "#4472C4", // header bar (template accent 1)
+  navy: "#002060", // university name on the cover
+  band: "#1F3864", // cover band, table headers and headings
+  amber: "#F2A541", // cover subtitle
+  ink: "#1F2937",
+  muted: "#595959",
+  number: "#404040", // page number (text at 75%, as in the template)
+  rule: "#D0D7E5",
+  zebra: "#EEF2F9",
+  total: "#DCE4F2",
+  white: "#FFFFFF",
+};
+// Template geometry in points; the deck is 10 x 7.5 in.
+const PAGE = [720, 540];
+const LOGO = { w: 147.4, h: 51.9 };
+const BAR = { x: 159.1, h: 62.8 };
+const M = 36;
+const SCHOOL = "School of Engineering  ·  Training & Placement Cell";
+// Control characters only: Carlito covers Latin text, ₹ and typographic punctuation.
+const pdfSafe = (s) => String(s).replace(/[\u0000-\u001F\u007F]/g, " ");
 
 async function renderPdf(doc) {
-  const pdf = new PDFDocument({ size: "A4", layout: "landscape", margin: 36, bufferPages: true, info: { Title: doc.title, Author: "DSU Placement Cell (FRIDAY)" } });
+  const pdf = new PDFDocument({ size: PAGE, margin: 0, autoFirstPage: false, bufferPages: true, info: { Title: doc.title, Author: "DSU Training & Placement Cell (FRIDAY)" } });
+  pdf.registerFont("Body", asset("Carlito-Regular.ttf"));
+  pdf.registerFont("Bold", asset("Carlito-Bold.ttf"));
+  pdf.registerFont("Italic", asset("Carlito-Italic.ttf"));
+  // Opened once so the logo is embedded once, not on every page.
+  const logo = pdf.openImage(readFileSync(asset("dsu-logo.png")));
+  const campus = pdf.openImage(readFileSync(asset("dsu-campus.jpg")));
   const chunks = [];
   pdf.on("data", (c) => chunks.push(c));
   const done = new Promise((resolve, reject) => { pdf.on("end", resolve); pdf.on("error", reject); });
-  const W = pdf.page.width, H = pdf.page.height, M = 36, inner = W - 2 * M, bottom = H - 48;
+  const [W, H] = PAGE, inner = W - 2 * M, top = BAR.h + 24, bottom = H - 44, measure = 600;
+  const title = pdfSafe(doc.title);
+  let y = top;
 
-  // Title band
-  pdf.rect(0, 0, W, 92).fill(`#${C.navy}`);
-  pdf.rect(0, 92, W, 4).fill(`#${C.yellow}`);
-  pdf.fill(`#${C.white}`).font("Helvetica-Bold").fontSize(22).text(pdfSafe(doc.title), M, 26, { width: inner });
-  pdf.font("Helvetica").fontSize(10.5).fill("#C9D6EA").text(pdfSafe(doc.subtitle || "Placement Cell report"), M, 58, { width: inner });
-  let y = 118;
-
-  const ensure = (h) => { if (y + h > bottom) { pdf.addPage(); y = M; } };
+  // Logo and header bar on every page, as on the template's master slide.
+  const chrome = (pageTitle) => {
+    pdf.addPage();
+    pdf.image(logo, 0, 0, { width: LOGO.w, height: LOGO.h });
+    pdf.rect(BAR.x, 0, W - BAR.x, BAR.h).fill(T.bar);
+    if (pageTitle) {
+      const text = pdfSafe(pageTitle), width = W - BAR.x - 28;
+      let size = 26;
+      pdf.font("Bold");
+      while (size > 15 && pdf.fontSize(size).widthOfString(text) > width) size -= 1;
+      pdf.fill(T.white).fontSize(size).text(text, BAR.x + 14, (BAR.h - size * 1.22) / 2, { width, height: size * 1.3, lineBreak: false, ellipsis: true });
+    }
+    y = top;
+  };
   const heading = (text) => {
-    ensure(40);
-    pdf.fill(`#${C.navy}`).font("Helvetica-Bold").fontSize(14).text(pdfSafe(text), M, y, { width: inner });
-    y = pdf.y + 2;
-    pdf.rect(M, y, 40, 2.5).fill(`#${C.blue}`);
-    y += 10;
+    pdf.fill(T.band).font("Bold").fontSize(15).text(pdfSafe(text), M, y, { width: inner });
+    y = pdf.y + 3;
+    pdf.rect(M, y, 36, 2.5).fill(T.bar);
+    y += 12;
+  };
+
+  // Cover: university name, campus photo, navy band with the topic.
+  chrome(null);
+  pdf.fill(T.navy).font("Bold").fontSize(32).text("Dayananda Sagar University", 0, 94, { width: W, align: "center", lineBreak: false });
+  pdf.image(campus, 0, 167, { width: W, height: 206.6 });
+  const band = { y: 385.2, h: 122.4 }, textW = W - 2 * 48;
+  let size = 34;
+  pdf.font("Bold");
+  while (size > 18 && pdf.fontSize(size).heightOfString(title, { width: textW }) > size * 1.3 * 2) size -= 1;
+  const titleH = pdf.heightOfString(title, { width: textW });
+  const titleY = band.y + (band.h - (titleH + 8 + 22)) / 2;
+  pdf.rect(0, band.y, W, band.h).fill(T.band);
+  pdf.fill(T.white).font("Bold").fontSize(size).text(title, 48, titleY, { width: textW, align: "center" });
+  pdf.fill(T.amber).font("Body").fontSize(18).text(SCHOOL, 48, titleY + titleH + 8, { width: textW, align: "center", lineBreak: false });
+  pdf.fill(T.muted).font("Body").fontSize(10)
+    .text(pdfSafe(`${doc.subtitle || "Placement Cell report"}  ·  Generated ${stamp(doc)}`), M, band.y + band.h + 10, { width: inner, align: "center", lineBreak: false });
+
+  // A section opens a page (its title in the header bar) unless its opening
+  // block fits under the previous one; `need` is that block's height.
+  let fresh = true;
+  const startSection = (sectionTitle, need) => {
+    if (fresh || y + 44 + need > bottom) chrome(sectionTitle);
+    else { y += 10; heading(sectionTitle); }
+    fresh = false;
   };
 
   // Analysis first: the answer, then the data behind it.
   const a = doc.analysis;
   if (a) {
-    heading("Summary");
+    chrome("Summary");
+    const ensure = (h) => { if (y + h > bottom) chrome("Summary (continued)"); };
     if (a.headline) {
-      pdf.fill(`#${C.navy}`).font("Helvetica-Bold").fontSize(12.5).text(pdfSafe(a.headline), M, y, { width: Math.min(inner, 640) });
-      y = pdf.y + 8;
+      pdf.fill(T.band).font("Bold").fontSize(15).text(pdfSafe(a.headline), M, y, { width: measure, lineGap: 1 });
+      y = pdf.y + 10;
     }
     for (const para of a.summary ?? []) {
-      ensure(30);
-      pdf.fill(`#${C.ink}`).font("Helvetica").fontSize(10.5).text(pdfSafe(para), M, y, { width: Math.min(inner, 640), lineGap: 2.5 });
-      y = pdf.y + 7;
+      pdf.font("Body").fontSize(11.5);
+      ensure(pdf.heightOfString(pdfSafe(para), { width: measure, lineGap: 2.5 }));
+      pdf.fill(T.ink).text(pdfSafe(para), M, y, { width: measure, lineGap: 2.5 });
+      y = pdf.y + 8;
     }
     for (const block of analysisBlocks(a)) {
       y += 6;
-      ensure(40);
-      pdf.fill(`#${C.navy}`).font("Helvetica-Bold").fontSize(11.5).text(block.title, M, y);
-      y = pdf.y + 4;
+      ensure(48);
+      pdf.fill(T.band).font("Bold").fontSize(12.5).text(block.title, M, y);
+      y = pdf.y + 5;
       for (const item of block.items) {
-        ensure(24);
-        pdf.rect(M + 2, y + 4.5, 3.5, 3.5).fill(`#${C.blue}`);
-        pdf.fill(`#${C.ink}`).font("Helvetica").fontSize(10.5).text(pdfSafe(item), M + 14, y, { width: Math.min(inner, 640) - 14, lineGap: 2 });
+        pdf.font("Body").fontSize(11.5);
+        ensure(pdf.heightOfString(pdfSafe(item), { width: measure - 16, lineGap: 2 }) + 4);
+        pdf.rect(M + 2, y + 5, 4, 4).fill(T.bar);
+        pdf.fill(T.ink).text(pdfSafe(item), M + 16, y, { width: measure - 16, lineGap: 2 });
         y = pdf.y + 5;
       }
     }
-    pdf.fill(`#${C.muted}`).font("Helvetica-Oblique").fontSize(8.5)
-      .text("Written by the FRIDAY analyst from the live figures in the tables that follow; every number above appears in them.", M, y + 6, { width: inner });
-    pdf.addPage();
-    y = M;
+    ensure(24);
+    pdf.fill(T.muted).font("Italic").fontSize(9)
+      .text("Written by the FRIDAY analyst from the live figures in the tables that follow; every number above appears in them.", M, y + 8, { width: inner });
+    fresh = true;
   }
 
+  const capacity = bottom - top;
+  const sum = (list) => list.reduce((s, v) => s + v, 0);
   for (const section of doc.sections) {
-    heading(section.title);
+    const kpis = section.kind === "kpis" && section.rows.length > 0;
+    const layout = section.rows.length && !kpis ? tableLayout(pdf, section, inner) : null;
+    const charted = Boolean(section.chart && section.rows.length > 1);
+    pdf.font("Body").fontSize(10);
+    const noteH = section.note ? pdf.heightOfString(pdfSafe(section.note), { width: inner }) + 8 : 0;
+    const kpiH = kpis ? Math.ceil(section.columns.length / 4) * 76 - 12 : 0;
+    const tableH = layout ? layout.headH + sum(layout.rowH) : 0;
+    // A chart gives up to 50pt of height when that keeps it on one page with its table.
+    const over = noteH + (charted ? CHART_H + 16 : 0) + tableH - capacity;
+    const plotH = charted && over > 0 && over <= 50 ? CHART_H - over : CHART_H;
+    const chartH = charted ? plotH + 16 : 0;
+    // Keep the whole section together when a page can hold it; otherwise
+    // at least the chart and the first rows of its table.
+    const whole = noteH + chartH + kpiH + tableH + (section.rows.length ? 0 : 30);
+    const opening = noteH + chartH + kpiH + (layout ? layout.headH + sum(layout.rowH.slice(0, 3)) : 30);
+    startSection(section.title, whole <= capacity ? whole : opening);
+    const next = () => { chrome(`${section.title} (continued)`); return y; };
     if (section.note) {
-      pdf.fill(`#${C.muted}`).font("Helvetica").fontSize(9).text(pdfSafe(section.note), M, y, { width: inner });
-      y = pdf.y + 6;
+      pdf.fill(T.muted).font("Body").fontSize(10).text(pdfSafe(section.note), M, y, { width: inner });
+      y = pdf.y + 8;
     }
     if (!section.rows.length) {
-      pdf.fill(`#${C.muted}`).font("Helvetica-Oblique").fontSize(10).text("No records for this selection.", M, y);
+      pdf.fill(T.muted).font("Italic").fontSize(11).text("No records for this selection.", M, y);
       y = pdf.y + 18;
       continue;
     }
-    if (section.kind === "kpis") { y = pdfKpis(pdf, section, M, y, inner) + 16; continue; }
-    if (section.chart && section.rows.length > 1) { ensure(190); y = pdfChart(pdf, section, M, y, inner, 170) + 14; }
-    y = pdfTable(pdf, section, M, y, inner, bottom, () => { pdf.addPage(); return M; }) + 18;
+    if (kpis) { y = pdfKpis(pdf, section, M, y, inner) + 18; continue; }
+    if (charted) {
+      if (y + chartH > bottom) next();
+      y = pdfChart(pdf, section, M, y, inner, plotH) + 16;
+    }
+    y = pdfTable(pdf, section, layout, M, y, bottom, next) + 18;
   }
 
-  // Footer and page numbers on every page.
+  // Footer and page number on every page after the cover.
   const range = pdf.bufferedPageRange();
-  for (let i = 0; i < range.count; i++) {
+  for (let i = 1; i < range.count; i++) {
     pdf.switchToPage(range.start + i);
-    pdf.page.margins.bottom = 0; // writing below the margin must not add a page
-    pdf.fill(`#${C.muted}`).font("Helvetica").fontSize(7.5)
-      .text(pdfSafe(footerText(doc)), M, H - 30, { width: inner - 60, lineBreak: false })
-      .text(`${i + 1} / ${range.count}`, W - M - 50, H - 30, { width: 50, align: "right", lineBreak: false });
+    pdf.fill(T.muted).font("Body").fontSize(8)
+      .text(pdfSafe(footerText(doc)), M, H - 27, { width: inner - 60, lineBreak: false, ellipsis: true, height: 12 });
+    pdf.fill(T.number).font("Body").fontSize(12).text(String(i + 1), W - M - 40, H - 30, { width: 40, align: "right", lineBreak: false });
   }
   pdf.end();
   await done;
@@ -155,64 +246,112 @@ async function renderPdf(doc) {
 
 function pdfKpis(pdf, section, x, y, inner) {
   const row = section.rows[0];
-  const perRow = Math.min(5, section.columns.length);
-  const gap = 10, w = (inner - gap * (perRow - 1)) / perRow, h = 56;
+  const perRow = Math.min(4, section.columns.length);
+  const gap = 12, w = (inner - gap * (perRow - 1)) / perRow, h = 64;
   section.columns.forEach((col, i) => {
     const cx = x + (i % perRow) * (w + gap), cy = y + Math.floor(i / perRow) * (h + gap);
-    pdf.rect(cx, cy, w, h).fill(`#${C.zebra}`);
-    pdf.rect(cx, cy, w, 2.5).fill(`#${C.blue}`);
-    pdf.fill(`#${C.navy}`).font("Helvetica-Bold").fontSize(18)
-      .text(pdfSafe(formatValue(row[col.key], col.type) + (col.type === "lpa" && row[col.key] != null ? " LPA" : "")), cx + 10, cy + 12, { width: w - 20, lineBreak: false });
-    pdf.fill(`#${C.muted}`).font("Helvetica").fontSize(8.5).text(pdfSafe(col.label), cx + 10, cy + 36, { width: w - 20, lineBreak: false });
+    pdf.rect(cx, cy, w, h).fill(T.zebra);
+    pdf.rect(cx, cy, w, 3).fill(T.bar);
+    pdf.fill(T.band).font("Bold").fontSize(22)
+      .text(pdfSafe(formatValue(row[col.key], col.type) + (col.type === "lpa" && row[col.key] != null ? " LPA" : "")), cx + 12, cy + 13, { width: w - 24, lineBreak: false, ellipsis: true, height: 28 });
+    pdf.fill(T.muted).font("Body").fontSize(10).text(pdfSafe(col.label), cx + 12, cy + 42, { width: w - 24, lineBreak: false, ellipsis: true, height: 14 });
   });
   return y + Math.ceil(section.columns.length / perRow) * (h + gap) - gap;
 }
 
-function pdfTable(pdf, section, x, y, inner, bottom, newPage) {
-  const cols = section.columns;
-  const size = cols.length > 8 ? 7.5 : 8.5;
-  // Width by content length, bounded, numeric columns narrower.
-  const sample = section.rows.slice(0, 200);
-  const want = cols.map((col) => {
-    const longest = Math.max(col.label.length * 0.8, ...sample.map((r) => cellText(section, r, col).length));
-    return NUMERIC.has(col.type) ? Math.min(Math.max(longest, 6), 14) : Math.min(Math.max(longest, 6), 42);
-  });
-  const total = want.reduce((a, b) => a + b, 0);
-  const widths = want.map((w) => (w / total) * inner);
-  const pad = 4;
+const CHART_H = 190;
 
-  if (y + 70 > bottom) y = newPage(); // never leave a header alone at the foot of a page
+// Column widths from measured text: every column first gets its longest word
+// (so codes like USNs never break), then the room left goes to the columns
+// whose full text still wraps, and any spare width to the text columns.
+function tableLayout(pdf, section, inner) {
+  const cols = section.columns;
+  const size = cols.length > 8 ? 8.5 : 10, pad = 5;
+  const sample = section.rows.slice(0, 200);
+  const longestWord = (t) => Math.max(0, ...t.split(/\s+/).map((w) => pdf.widthOfString(w)));
+  const min = [], want = [];
+  cols.forEach((col) => {
+    const label = pdfSafe(col.label);
+    pdf.font("Bold").fontSize(size);
+    let word = longestWord(label), full = pdf.widthOfString(label);
+    pdf.font("Body").fontSize(size);
+    for (const row of sample) {
+      const t = pdfSafe(cellText(section, row, col));
+      word = Math.max(word, longestWord(t));
+      full = Math.max(full, pdf.widthOfString(t));
+    }
+    min.push(Math.min(word, inner * 0.3) + 2 * pad + 1);
+    want.push(Math.max(Math.min(full, inner * 0.45) + 2 * pad + 1, min.at(-1)));
+  });
+  const total = (list) => list.reduce((s, v) => s + v, 0);
+  let widths;
+  if (total(min) >= inner) widths = min.map((w) => (w / total(min)) * inner);
+  else if (total(want) <= inner * 0.6) {
+    // A short table (a name and a few figures) keeps a natural width so its
+    // numbers stay close to their labels instead of drifting to the far edge.
+    const width = Math.max(total(want) * 1.35, inner * 0.55);
+    widths = want.map((w) => (w / total(want)) * width);
+  } else if (total(want) <= inner) {
+    const text = cols.map((col) => !NUMERIC.has(col.type));
+    const share = text.some(Boolean) ? want.map((w, i) => (text[i] ? w : 0)) : want;
+    widths = want.map((w, i) => w + ((inner - total(want)) * share[i]) / total(share));
+  } else {
+    const grow = want.map((w, i) => w - min[i]);
+    widths = min.map((w, i) => w + ((inner - total(min)) * grow[i]) / total(grow));
+  }
+  pdf.font("Bold").fontSize(size);
+  const headH = Math.max(...cols.map((col, i) => pdf.heightOfString(pdfSafe(col.label), { width: widths[i] - 2 * pad }))) + 2 * pad;
+  const rowH = section.rows.map((row, r) => {
+    const isTotal = section.total && r === section.rows.length - 1 && row[cols[0].key] === "Total";
+    pdf.font(isTotal ? "Bold" : "Body").fontSize(size);
+    return Math.max(...cols.map((col, i) => pdf.heightOfString(pdfSafe(cellText(section, row, col)), { width: widths[i] - 2 * pad }))) + 2 * pad;
+  });
+  return { widths, width: total(widths), size, pad, headH, rowH };
+}
+
+function pdfTable(pdf, section, layout, x, y, bottom, newPage) {
+  const cols = section.columns;
+  const { widths, width, size, pad, headH, rowH } = layout;
+  const rows = section.rows.length;
+
+  // Never leave a header alone at the foot of a page.
+  if (y + headH + rowH.slice(0, 3).reduce((s, v) => s + v, 0) > bottom) y = newPage();
   const header = () => {
-    pdf.font("Helvetica-Bold").fontSize(size);
-    const h = Math.max(...cols.map((col, i) => pdf.heightOfString(pdfSafe(col.label), { width: widths[i] - 2 * pad }))) + 2 * pad;
-    pdf.rect(x, y, inner, h).fill(`#${C.navy}`);
+    pdf.font("Bold").fontSize(size);
+    const h = headH;
+    pdf.rect(x, y, width, h).fill(T.band);
     let cx = x;
     cols.forEach((col, i) => {
-      pdf.fill(`#${C.white}`).text(pdfSafe(col.label), cx + pad, y + pad, { width: widths[i] - 2 * pad, align: NUMERIC.has(col.type) ? "right" : "left" });
+      pdf.fill(T.white).text(pdfSafe(col.label), cx + pad, y + pad, { width: widths[i] - 2 * pad, align: NUMERIC.has(col.type) ? "right" : "left" });
       cx += widths[i];
     });
     y += h;
   };
   header();
   section.rows.forEach((row, r) => {
-    const total = section.total && r === section.rows.length - 1 && row[cols[0].key] === "Total";
-    pdf.font(total ? "Helvetica-Bold" : "Helvetica").fontSize(size);
+    const isTotal = section.total && r === section.rows.length - 1 && row[cols[0].key] === "Total";
+    const font = isTotal ? "Bold" : "Body";
+    pdf.font(font).fontSize(size);
     const texts = cols.map((col) => pdfSafe(cellText(section, row, col)));
-    const h = Math.max(...texts.map((t, i) => pdf.heightOfString(t, { width: widths[i] - 2 * pad }))) + 2 * pad;
-    if (y + h > bottom) { y = newPage(); header(); pdf.font(total ? "Helvetica-Bold" : "Helvetica").fontSize(size); }
-    if (total) pdf.rect(x, y, inner, h).fill("#E6ECF5");
-    else if (r % 2) pdf.rect(x, y, inner, h).fill(`#${C.zebra}`);
+    const h = rowH[r];
+    // The last three rows (a total row included) stay together on one page.
+    const keep = rows - r <= 3 ? rowH.slice(r).reduce((s, v) => s + v, 0) : h;
+    if (y + keep > bottom) { y = newPage(); header(); pdf.font(font).fontSize(size); }
+    if (isTotal) pdf.rect(x, y, width, h).fill(T.total);
+    else if (r % 2) pdf.rect(x, y, width, h).fill(T.zebra);
     let cx = x;
     texts.forEach((t, i) => {
-      pdf.fill(`#${C.ink}`).text(t, cx + pad, y + pad, { width: widths[i] - 2 * pad, align: NUMERIC.has(cols[i].type) ? "right" : "left" });
+      pdf.fill(T.ink).text(t, cx + pad, y + pad, { width: widths[i] - 2 * pad, align: NUMERIC.has(cols[i].type) ? "right" : "left" });
       cx += widths[i];
     });
     y += h;
-    pdf.moveTo(x, y).lineTo(x + inner, y).lineWidth(0.4).stroke(`#${C.rule}`);
+    pdf.moveTo(x, y).lineTo(x + width, y).lineWidth(0.5).stroke(T.rule);
   });
-  if (section.truncated)
-    pdf.fill(`#${C.muted}`).font("Helvetica-Oblique").fontSize(8).text(`Showing the first ${section.rows.length} rows.`, x, y + 4);
-  return pdf.y > y ? pdf.y : y;
+  if (section.truncated) {
+    pdf.fill(T.muted).font("Italic").fontSize(9).text(`Showing the first ${section.rows.length} rows.`, x, y + 5);
+    y = pdf.y;
+  }
+  return y;
 }
 
 // Rounds an axis maximum up to 1, 2, 2.5 or 5 x 10^n so the 4 grid steps read cleanly.
@@ -223,7 +362,7 @@ export function niceMax(value) {
   return nice * 4;
 }
 
-// Grouped or stacked vertical bars: one axis, recessive grid, legend, 2px gaps.
+// Grouped or stacked vertical bars: one axis, recessive grid, legend, 2pt gaps.
 function pdfChart(pdf, section, x, y, inner, height) {
   const { chart } = section;
   const rows = section.rows.filter((r) => r[chart.label] !== "Total").slice(0, 16);
@@ -235,21 +374,21 @@ function pdfChart(pdf, section, x, y, inner, height) {
   const max = niceMax(Math.max(1, ...totals));
   // Legend
   let lx = x;
-  pdf.font("Helvetica").fontSize(8);
+  pdf.font("Body").fontSize(9.5);
   chart.values.forEach((k, i) => {
-    pdf.rect(lx, y + 2, 8, 8).fill(`#${colors[i]}`);
-    pdf.fill(`#${C.ink}`).text(pdfSafe(labelOf(k)), lx + 12, y + 1, { lineBreak: false });
-    lx += 24 + pdf.widthOfString(pdfSafe(labelOf(k)));
+    pdf.rect(lx, y + 2, 9, 9).fill(`#${colors[i]}`);
+    pdf.fill(T.ink).text(pdfSafe(labelOf(k)), lx + 13, y + 0.5, { lineBreak: false });
+    lx += 28 + pdf.widthOfString(pdfSafe(labelOf(k)));
   });
-  const top = y + 20, plotH = height - 48, base = top + plotH, left = x + 34, plotW = inner - 40;
+  const top = y + 22, plotH = height - 50, base = top + plotH, left = x + 36, plotW = inner - 42;
   // Grid: 4 recessive lines with values on the one axis.
   for (let g = 0; g <= 4; g++) {
     const gy = base - (plotH * g) / 4;
-    pdf.moveTo(left, gy).lineTo(left + plotW, gy).lineWidth(0.4).stroke(`#${C.rule}`);
-    pdf.fill(`#${C.muted}`).fontSize(7).text(formatValue((max * g) / 4, Number.isInteger(max / 4) ? "int" : "num"), x, gy - 4, { width: 30, align: "right", lineBreak: false });
+    pdf.moveTo(left, gy).lineTo(left + plotW, gy).lineWidth(0.5).stroke(T.rule);
+    pdf.fill(T.muted).font("Body").fontSize(8).text(formatValue((max * g) / 4, Number.isInteger(max / 4) ? "int" : "num"), x, gy - 4.5, { width: 31, align: "right", lineBreak: false });
   }
   const slot = plotW / rows.length;
-  const barW = Math.min(chart.type === "stacked" ? 28 : 14, (slot - 8) / (chart.type === "stacked" ? 1 : chart.values.length));
+  const barW = Math.min(chart.type === "stacked" ? 30 : 16, (slot - 8) / (chart.type === "stacked" ? 1 : chart.values.length));
   rows.forEach((r, i) => {
     const cx = left + i * slot + slot / 2;
     if (chart.type === "stacked") {
@@ -269,9 +408,9 @@ function pdfChart(pdf, section, x, y, inner, height) {
       });
     }
     const label = pdfSafe(String(r[chart.label] ?? ""));
-    pdf.fill(`#${C.ink}`).fontSize(6.5).text(label, cx - slot / 2 + 2, base + 4, { width: slot - 4, align: "center", height: 17, ellipsis: true });
+    pdf.fill(T.ink).font("Body").fontSize(8).text(label, cx - slot / 2 + 2, base + 5, { width: slot - 4, align: "center", height: 20, ellipsis: true });
   });
-  return base + 24;
+  return base + 26;
 }
 
 // ------------------------------------------------------------------ PowerPoint
