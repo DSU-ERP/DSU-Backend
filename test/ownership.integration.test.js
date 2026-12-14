@@ -235,6 +235,18 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   const meeraDrive = ok(await act("meera", "drive.save", { ...fields, title: "Analyst", published: true }));
   assert.equal(meeraDrive.lead_owner_id, asha);
   assert.equal(meeraDrive.approved_by, meera);
+
+  // --- Drives list: "current" hides finished drives and names each owner.
+  await db.query("UPDATE placement.drives SET status='completed' WHERE id=$1", [drive.id]);
+  const read = async (status) => (ok(await call("GET", `placement/drives${status ? `?status=${status}` : ""}`, "ravi"))).rows;
+  const current = await read("current");
+  assert.ok(current.length > 0);
+  assert.ok(current.every((r) => ["upcoming", "ongoing"].includes(r.status)));
+  assert.ok(!current.some((r) => r.id === drive.id));
+  assert.equal(current.find((r) => r.id === meeraDrive.id).owner, "Meera");
+  // Without a status (FRIDAY, company pages) every drive is still listed.
+  assert.ok((await read("")).some((r) => r.id === drive.id));
+  assert.ok((await read("all")).some((r) => r.id === drive.id));
 });
 
 test("Company-portal drive requests: an officer reviews, then the owner approves", { timeout: 300000 }, async (t) => {
