@@ -247,6 +247,37 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   // Without a status (FRIDAY, company pages) every drive is still listed.
   assert.ok((await read("")).some((r) => r.id === drive.id));
   assert.ok((await read("all")).some((r) => r.id === drive.id));
+  const listed = (await read("all")).find((r) => r.id === drive.id);
+  assert.equal(listed.posted_by, "Ravi");
+  assert.equal(listed.can_delete, true);
+  assert.equal((await ok(await call("GET", "placement/drives?status=all", "asha"))).rows.find((r) => r.id === drive.id).can_delete, false);
+
+  // --- Only the poster or the Chief deletes a drive (the company owner cannot).
+  const del = async (who, d) => {
+    const rev = (await db.query("SELECT revision, title FROM placement.drives WHERE id=$1", [d])).rows[0];
+    return act(who, "drive.delete", { id: d, revision: rev.revision, confirmation: rev.title });
+  };
+  const refused = await del("meera", drive.id);
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.error.code, "NOT_POSTER");
+  assert.match(refused.body.error.message, /Only Ravi, who posted/);
+  ok(await del("ravi", drive.id));
+  // The Chief may delete anyone's drive, including a live one.
+  ok(await del("chief", meeraDrive.id));
+  // A drive with no recorded poster (imported): Chief only.
+  const imported = (await db.query("INSERT INTO placement.drives(company_id,title,package_lpa,academic_year,batch,rounds) VALUES($1,'Imported',5,$2,$3,ARRAY['Interview']) RETURNING id, submitted_by",
+    [acme.id, academic, String(year + 1)])).rows[0];
+  assert.equal(imported.submitted_by, null);
+  assert.match((await del("meera", imported.id)).body.error.message, /Only the Chief/);
+  ok(await del("chief", imported.id));
+
+  // --- Profile: each officer sees only their own basic details.
+  const me = ok(await call("GET", "placement/profile", "asha"));
+  assert.equal(me.name, "Asha");
+  assert.equal(me.email, "a@x.in");
+  assert.equal(me.role, "officer");
+  assert.equal(me.companiesAcquired, 1);
+  assert.equal(ok(await call("GET", "placement/profile", "chief")).role, "chief");
 });
 
 test("Company-portal drive requests: an officer reviews, then the owner approves", { timeout: 300000 }, async (t) => {

@@ -119,4 +119,9 @@ export function registerOwnershipRoutes(api, { pool }) {
   api.get("/placement/team/ownership", async (req) => {
     return { data: await call(pool, req.actor.id, "SELECT placement.ownership_overview('{}'::jsonb) AS result", []) };
   });
+
+  // The signed-in officer's own basic details (Profile page).
+  api.get("/placement/profile", async (req) => {
+    return { data: await call(pool, req.actor.id, "SELECT placement.my_profile() AS result", []) };
+  });
 }
