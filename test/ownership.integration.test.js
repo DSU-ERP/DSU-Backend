@@ -263,6 +263,24 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   assert.equal(listed.industry, industry);
   assert.ok("selected_ctc_min" in listed && "selected_ctc_max" in listed);
   assert.equal(listed.selected_ctc_max, null);
+  // Company reports: month-only drive dates, industry, stipend and package
+  // ranges, owner and posters come with each company row.
+  const dated = (await db.query(
+    `INSERT INTO placement.drives(company_id,title,package_lpa,academic_year,batch,rounds,drive_date,stipend_monthly)
+     VALUES($1,'Dated',5,$2,$3,ARRAY['Interview'],'2099-03-14',20000) RETURNING id`, [acme.id, academic, String(year + 1)])).rows[0];
+  const companyRow = (await ok(await call("GET", "placement/company-reports", "ravi"))).companies.find((r) => r.id === acme.id);
+  const expected = (await db.query(
+    `SELECT min(package_lpa)::float lo, max(package_lpa)::float hi, max(stipend_monthly)::float stipend
+       FROM placement.drives WHERE company_id=$1`, [acme.id])).rows[0];
+  assert.ok(companyRow.drive_months.includes("2099-03"), JSON.stringify(companyRow.drive_months));
+  assert.equal(companyRow.industry, industry);
+  assert.equal(Number(companyRow.package_min), expected.lo);
+  assert.equal(Number(companyRow.package_max), expected.hi);
+  assert.equal(companyRow.stipend_max == null ? null : Number(companyRow.stipend_max), expected.stipend);
+  assert.equal(companyRow.owner, listed.owner);
+  assert.ok(String(companyRow.posted_by).split(", ").includes("Ravi"), companyRow.posted_by);
+  assert.equal(expected.stipend, 20000);
+  await db.query("DELETE FROM placement.drives WHERE id=$1", [dated.id]);
   assert.equal((await ok(await call("GET", "placement/drives?status=all", "asha"))).rows.find((r) => r.id === drive.id).can_delete, false);
 
   // --- Only the poster or the Chief deletes a drive (the company owner cannot).

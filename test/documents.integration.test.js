@@ -97,7 +97,7 @@ test("FRIDAY documents: officers only, contact-safe by default, owned, audited, 
   };
   const status = rowsOf(sheet("Placement status by branch"));
   const total = status.find((r) => r.Branch === "Total");
-  assert.deepEqual([total.Registered, total.Eligible, total["Total offers"], total["Students placed"], total["Placement rate"]], [4, 4, 3, 3, 0.75]);
+  assert.deepEqual([total.Registered, total.Eligible, total["Total offers"], total["Students placed"], total["Eligible students placed"], total["Placement rate (eligible)"]], [4, 4, 3, 3, 3, 0.75]);
   const cats = rowsOf(sheet("Offers by package category")).find((r) => r.Branch === "Total");
   assert.deepEqual([cats["Regular (up to 5 LPA)"], cats["Super Dream (10-15 LPA)"], cats.Total], [2, 1, 3]);
   assert.deepEqual(rowsOf(sheet("Zero-select companies")).map((r) => r.Company), ["Nobody Hired"]);
