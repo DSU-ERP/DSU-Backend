@@ -89,6 +89,14 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   // Ticking "publish" saves it unpublished and asks Asha (notified) instead.
   const drive = ok(await act("ravi", "drive.save", { ...fields, published: true }));
   assert.equal(drive.published, false);
+  // A broken rule names the field instead of the old catch-all message.
+  const late = await act("ravi", "drive.save", { ...fields, drive_date: "2030-01-10", registration_deadline: "2030-02-01" });
+  assert.equal(late.status, 400);
+  assert.match(JSON.stringify(late.body), /Registration deadline must be on or before the drive date/);
+  const noRounds = await act("ravi", "drive.save", { ...fields, rounds: [] });
+  assert.match(JSON.stringify(noRounds.body), /Provide one to twenty distinct round names/);
+  const noYear = await act("ravi", "drive.save", { ...fields, academic_year: undefined });
+  assert.match(JSON.stringify(noYear.body), /passing-out batch/);
   assert.equal(drive.lead_owner_id, asha);
   assert.equal(drive.submitted_by, ravi);
   const req = ok(await call("GET", "placement/approvals?box=sent", "ravi")).requests[0];
