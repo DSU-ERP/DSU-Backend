@@ -8,6 +8,7 @@ const dateText = (value) =>
   value instanceof Date
     ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(value)
     : String(value).slice(0, 10);
+const CATEGORY = [null, "Regular", "Dream", "Super Dream", "Mega"];
 export function opportunityEligibility(
   student,
   drive,
@@ -49,9 +50,12 @@ export function opportunityEligibility(
   // student's highest active offer. A missing rank is never eligible, like SQL NULL.
   if (drive.package_rank === undefined)
     throw new TypeError("drive.package_rank is required: select placement.package_rank(d.package_lpa) with the drive.");
-  if (!(highestRank < (drive.package_rank ?? NaN)))
+  // Internship drives are open to placed students: the rule never applies to them.
+  if (drive.employment_type !== "internship" && !(highestRank < (drive.package_rank ?? NaN)))
     gaps.push(
-      "A new placement must be in a higher package category than your active offer.",
+      drive.package_rank == null
+        ? "This drive has no package set yet, so applications are not open."
+        : `You already hold an active offer in the ${CATEGORY[highestRank] ?? "same"} category. A new placement must be in a higher category, and this drive is ${CATEGORY[drive.package_rank]}. Internship drives are open to you.`,
     );
   if (!drive.published || !["upcoming", "ongoing"].includes(drive.status))
     gaps.push("Registration is not open.");
@@ -66,15 +70,11 @@ export function opportunityEligibility(
 }
 // Internship offers never block later drives (upward-only rule ignores them).
 // Package categories come from placement.package_rank, the SQL rule's own thresholds.
+// placement.offer_rank reads every offer: the student's own row rules hide the
+// completed, unpublished drives most offers came from, which made a blocked
+// student look eligible here while the database refused the application.
 export async function highestRank(client, studentId) {
-  return Number(
-    (
-      await client.query(
-        "SELECT coalesce(max(placement.package_rank(o.package_lpa)),0) rank FROM placement.offers o JOIN placement.registrations r ON r.id=o.registration_id JOIN placement.drives d ON d.id=r.drive_id WHERE r.student_id=$1 AND o.status IN ('offered','accepted') AND d.employment_type IS DISTINCT FROM 'internship'",
-        [studentId],
-      )
-    ).rows[0].rank,
-  );
+  return Number((await client.query("SELECT placement.offer_rank($1) AS rank", [studentId])).rows[0].rank);
 }
 // Company profile and JD file shown with every drive a student can see.
 const DRIVE_COLUMNS =

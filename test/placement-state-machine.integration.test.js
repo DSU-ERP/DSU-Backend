@@ -315,7 +315,7 @@ test("the student view and SQL apply the same upward-only package rule", { timeo
   await offer((await register(intern.id, students[1], "placed")).id, 50);
   holders.push(students[0], students[1]);
   const official = { cgpa: "8.50", current_backlog: 0, attendance: "90", department_short_name: "CSE" };
-  const upward = "A new placement must be in a higher package category than your active offer.";
+  const upward = /A new placement must be in a higher category/;
   let compared = 0;
   for (const pkg of packages) {
     const next = await drive({ title: `Next ${pkg}`, pkg });
@@ -323,7 +323,7 @@ test("the student view and SQL apply the same upward-only package rule", { timeo
     const record = await driveRecord(db, next.id);
     for (const id of holders) {
       const blockedInSql = sql.get(id) === "Upward-only placement rule";
-      const blockedInJs = opportunityEligibility(official, record, await highestRank(db, id)).gaps.includes(upward);
+      const blockedInJs = opportunityEligibility(official, record, await highestRank(db, id)).gaps.some((g) => upward.test(g));
       assert.equal(blockedInJs, blockedInSql, `student ${id} on a ${pkg} LPA drive`);
       compared++;
     }
@@ -331,6 +331,23 @@ test("the student view and SQL apply the same upward-only package rule", { timeo
     assert.equal(sql.get(students[1]), null, "an internship offer never blocks");
   }
   assert.equal(compared, packages.length * holders.length);
+  // Internship drives are open to placed students, in SQL and in the student view.
+  const internship = await drive({ title: "Summer internship", pkg: 3, type: "internship" });
+  const reasons = new Map((await db.query("SELECT student_id,reason FROM placement.candidates($1)", [internship.id])).rows.map((r) => [r.student_id, r.reason]));
+  const internshipRecord = await driveRecord(db, internship.id);
+  for (const id of holders) {
+    assert.equal(reasons.get(id), null, `placed student ${id} may apply to an internship`);
+    assert.ok(!opportunityEligibility(official, internshipRecord, await highestRank(db, id)).gaps.some((g) => upward.test(g)));
+  }
+  // A student who cannot apply reads a full sentence with their own figures.
+  const dream = await drive({ title: "Dream role", pkg: 8 });
+  const sentence = async (code, who) => (await db.query("SELECT placement.reason_sentence($1,$2,$3) s", [code, dream.id, who])).rows[0].s;
+  assert.match(await sentence("Upward-only placement rule", holders[packages.indexOf(7.5)]), /active offer of 7\.5 LPA \(Dream category\).*this drive \(8 LPA\) is Dream\. Internship drives are open to you\./);
+  await db.query("UPDATE placement.drives SET min_cgpa=9, max_backlogs=0, branches='{ECE}', min_attendance=95 WHERE id=$1", [dream.id]);
+  assert.match(await sentence("CGPA requirement", holders[0]), /needs a CGPA of 9(\.0+)? or above; your CGPA is 8\.5/);
+  assert.match(await sentence("Branch requirement", holders[0]), /open only to ECE; your branch is CSE\./);
+  assert.match(await sentence("Attendance requirement", holders[0]), /attendance of 95% or above; your attendance is 90(\.0+)?%/);
+  assert.match(await sentence("Not in the drive audience", holders[0]), /for the 2027 passing-out batch; you are in the 2027 batch/);
   // The student view has no thresholds of its own: it needs the SQL rank of the drive.
   assert.throws(() => opportunityEligibility(official, { min_cgpa: "0", max_backlogs: 0, branches: [], package_lpa: "8", published: true, status: "upcoming" }, 0), /package_rank/);
 });
