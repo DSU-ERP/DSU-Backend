@@ -34,7 +34,7 @@ test("publishing a drive notifies only students who meet every criterion", { tim
   t.after(() => app.close());
   const act = (action, payload) => app.inject({ method: "POST", url: "/api/v1/placement/actions/" + action, headers: { authorization: "Bearer o" }, payload: { payload, requestId: randomUUID() } });
   const company = (await act("company.save", { name: "Acme" })).json().data;
-  const notified = async () => (await db.query("SELECT u.email FROM student.notifications n JOIN auth.users u ON u.id=n.user_id WHERE n.href LIKE '/student/placement?drive=%' ORDER BY 1")).rows.map((r) => r.email.split("@")[0]);
+  const notified = async (kind = "New drive") => (await db.query("SELECT u.email FROM student.notifications n JOIN auth.users u ON u.id=n.user_id WHERE n.href LIKE '/student/placement?drive=%' AND n.title LIKE $1 ORDER BY 1", [kind + "%"])).rows.map((r) => r.email.split("@")[0]);
   const fields = { company_id: company.id, title: "Graduate engineer", package_lpa: "8", academic_year: "2026-27", batch: "2027", min_cgpa: "8", max_backlogs: "0", branches: ["CSE"], min_attendance: "75", rounds: ["Interview"] };
 
   // A draft (unpublished) drive notifies nobody.
@@ -49,9 +49,12 @@ test("publishing a drive notifies only students who meet every criterion", { tim
   assert.match(note.title, /New drive for you: Acme, Graduate engineer/);
   assert.match(note.body, /You meet the eligibility criteria/);
 
-  // Saving again does not repeat; relaxing CGPA reaches only the newly eligible student.
+  // Saving again does not repeat "New drive"; a changed detail tells those already told what changed.
   const resaved = (await act("drive.save", { ...fields, id: live.id, revision: live.revision, published: true, title: "Graduate engineer II" })).json().data;
   assert.deepEqual(await notified(), ["edge", "top"]);
+  assert.deepEqual(await notified("Drive updated"), ["edge", "top"]);
+  assert.match((await db.query("SELECT body FROM student.notifications WHERE user_id=$1 AND title LIKE 'Drive updated%'", [users.top])).rows[0].body, /Changed: role/);
+  // Relaxing CGPA reaches only the newly eligible student.
   const relaxed = (await act("drive.save", { ...fields, id: live.id, revision: resaved.revision, published: true, min_cgpa: "7" })).json().data;
   assert.deepEqual(await notified(), ["edge", "low", "top"]);
   assert.equal((await db.query("SELECT count(*)::int n FROM placement.drive_notices WHERE drive_id=$1", [live.id])).rows[0].n, 3);
@@ -61,8 +64,20 @@ test("publishing a drive notifies only students who meet every criterion", { tim
   assert.equal(report.counts.notified, 3);
   assert.equal(report.counts.eligible, 4); // includes the eligible student without an account yet
 
+  // Tightening CGPA tells the students who no longer qualify, and forgets their notice...
+  const tightened = (await act("drive.save", { ...fields, id: live.id, revision: relaxed.revision, published: true, min_cgpa: "8.5" })).json().data;
+  assert.deepEqual(await notified("No longer eligible"), ["edge", "low"]);
+  assert.equal((await db.query("SELECT count(*)::int n FROM placement.drive_notices WHERE drive_id=$1", [live.id])).rows[0].n, 1);
+  // ...so relaxing it again reaches them afresh.
+  const again = (await act("drive.save", { ...fields, id: live.id, revision: tightened.revision, published: true, min_cgpa: "7" })).json().data;
+  assert.deepEqual(await notified(), ["edge", "edge", "low", "low", "top"]);
+  // Unpublishing tells everyone who was told, once.
+  const withdrawn = (await act("drive.save", { ...fields, id: live.id, revision: again.revision, published: false, min_cgpa: "7" })).json().data;
+  assert.deepEqual(await notified("Drive withdrawn"), ["edge", "low", "top"]);
+  assert.equal((await db.query("SELECT count(*)::int n FROM placement.drive_notices WHERE drive_id=$1", [live.id])).rows[0].n, 0);
+
   // Bad attendance input is a clear validation error.
-  const bad = await act("drive.save", { ...fields, id: live.id, revision: relaxed.revision, min_attendance: "120" });
+  const bad = await act("drive.save", { ...fields, id: live.id, revision: withdrawn.revision, min_attendance: "120" });
   assert.equal(bad.statusCode, 400);
   assert.match(bad.json().error.message, /attendance/);
 
