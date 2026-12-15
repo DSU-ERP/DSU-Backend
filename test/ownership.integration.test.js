@@ -250,6 +250,11 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   const listed = (await read("all")).find((r) => r.id === drive.id);
   assert.equal(listed.posted_by, "Ravi");
   assert.equal(listed.can_delete, true);
+  // The table's industry and selected-CTC columns come with each row.
+  const industry = (await db.query("SELECT industry FROM placement.companies WHERE id=$1", [acme.id])).rows[0].industry;
+  assert.equal(listed.industry, industry);
+  assert.ok("selected_ctc_min" in listed && "selected_ctc_max" in listed);
+  assert.equal(listed.selected_ctc_max, null);
   assert.equal((await ok(await call("GET", "placement/drives?status=all", "asha"))).rows.find((r) => r.id === drive.id).can_delete, false);
 
   // --- Only the poster or the Chief deletes a drive (the company owner cannot).
