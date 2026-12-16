@@ -106,7 +106,9 @@ export function fitLayout(plan, rows, columns) {
   const kind = plan.kind === "kpis" && rows.length === 1 && columns.length <= 10 ? "kpis" : "table";
   const c = plan.chart;
   const byKey = new Map(columns.map((col) => [col.key, col]));
-  const ok = c && rows.length > 1 && byKey.has(c.label) && c.values.length && c.values.every((v) => NUMERIC.has(byKey.get(v)?.type));
+  const ok = c && rows.length > 1 && byKey.has(c.label) && c.values.length && c.values.every((v) => NUMERIC.has(byKey.get(v)?.type)) &&
+    // A pie divides one non-negative measure across at most 10 rows.
+    (c.type !== "pie" || (c.values.length === 1 && rows.length <= 10 && rows.every((r) => !(Number(r[c.values[0]]) < 0))));
   return { kind, chart: ok ? c : null };
 }
 const ACRONYMS = { usn: "USN", ctc: "CTC", lpa: "LPA", cgpa: "CGPA", sgpa: "SGPA", pct: "%", id: "ID" };
@@ -153,10 +155,17 @@ async function fridayColumns(client, contacts = false) {
   return text;
 }
 
+/** The passing-out years a document covers: the plan's, or the batches its sections were read for. */
+const batchesOf = (spec) => [...new Set([
+  ...(Array.isArray(spec.batches) ? spec.batches : []),
+  ...(spec.sections ?? []).map((s) => s.params?.batch).filter(Boolean),
+].map(String).filter((b) => /^20\d{2}$/.test(b)))].sort();
+
 async function finish(spec, sections, format, analysis = null) {
   const doc = {
     title: spec.title,
     subtitle: spec.subtitle,
+    batches: batchesOf(spec),
     analysis,
     generatedAt: new Date().toISOString(),
     includesContacts: sections.some((s) => s.contacts),
@@ -169,6 +178,7 @@ async function finish(spec, sections, format, analysis = null) {
 const storedSpec = (spec, plans) => ({
   title: spec.title,
   subtitle: spec.subtitle ?? null,
+  ...(spec.batches?.length ? { batches: spec.batches } : {}),
   ...(spec.request ? { request: spec.request } : {}),
   sections: spec.sections.map((s) => (s.query ? { query: s.query, title: s.title, display: s.display, ...(s.chart ? { chart: s.chart } : {}) } : { dataset: s.dataset, params: s.params ?? {} })),
   contacts: plans.some((p) => p.contacts),

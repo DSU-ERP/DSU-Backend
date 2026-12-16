@@ -16,8 +16,10 @@ A placement officer asked a question in plain English and wants the answer as a 
 
 Each section is ONE query plus how to show its result:
 - sql: a single SELECT (or WITH ... SELECT) over the listed views only, no semicolons, at most 2,500 characters. Never use * or table.* (count(*) is fine): name every column you read, because some columns are restricted. Give every output column a readable snake_case alias (for example placement_rate_pct, average_ctc_lpa, eligible_students). Round decimals to 2 places with round((expression)::numeric, 2); PostgreSQL has no round(double precision, integer).
-- display: "kpis" for one row of headline figures (at most 8 columns); "table" for rows; "bar" or "stacked" for a chart above the table (label_column = the category column, value_columns = 1 to 4 numeric columns of the same unit; "stacked" when they are parts of a whole).
+- display: "kpis" for one row of headline figures (at most 8 columns); "table" for rows; or a chart, which gets a page of its own with the rows as a table after it (label_column = the category column, value_columns = numeric columns of the same unit): "bar" to compare categories (1 to 4 value columns), "stacked" when the values are parts of a whole, "line" for a trend over years, months or weeks (1 to 4 value columns, label_column in time order), "pie" for the share of one total across at most 10 categories (exactly 1 value column, no total row). When the officer asks for graphs, charts or pie charts, use the chart types that answer the question best.
 - title: a short heading for the section. Never put numbers in titles; you do not know them.
+
+batches: every passing-out year the document covers, as four-digit strings (for example ["2026"], or ["2022","2023","2024","2025","2026"] for five years); [] only when the question has no batch at all.
 
 Plan the sections that answer the question well, most important first: usually a headline figures section, then the breakdowns and comparisons that explain it. 3 to 8 sections. Aggregate with GROUP BY; list individual students only when the officer asks for a list (then include usn and name and at most the columns needed).
 
@@ -42,6 +44,7 @@ const PLAN_SCHEMA = {
   properties: {
     title: { type: "string" },
     subtitle: { type: ["string", "null"] },
+    batches: { type: "array", items: { type: "string" } },
     sections: {
       type: "array",
       items: {
@@ -49,7 +52,7 @@ const PLAN_SCHEMA = {
         properties: {
           title: { type: "string" },
           sql: { type: "string" },
-          display: { type: "string", enum: ["kpis", "table", "bar", "stacked"] },
+          display: { type: "string", enum: ["kpis", "table", "bar", "stacked", "line", "pie"] },
           label_column: { type: ["string", "null"] },
           value_columns: { type: ["array", "null"], items: { type: "string" } },
         },
@@ -58,7 +61,7 @@ const PLAN_SCHEMA = {
       },
     },
   },
-  required: ["title", "subtitle", "sections"],
+  required: ["title", "subtitle", "batches", "sections"],
   additionalProperties: false,
 };
 
@@ -147,6 +150,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const COLUMN = /^[a-z_][a-z0-9_]{0,62}$/;
 
 /** One planned section, or null when its query is not a single safe SELECT. */
+const CHART_TYPES = new Set(["bar", "stacked", "line", "pie"]);
 export function readSection(s) {
   if (!s || typeof s !== "object" || typeof s.sql !== "string") return null;
   let sql;
@@ -155,14 +159,14 @@ export function readSection(s) {
   } catch {
     return null;
   }
-  const display = ["kpis", "table", "bar", "stacked"].includes(s.display) ? s.display : "table";
+  const display = CHART_TYPES.has(s.display) || s.display === "kpis" ? s.display : "table";
   const values = Array.isArray(s.value_columns) ? s.value_columns.filter((v) => typeof v === "string" && COLUMN.test(v)).slice(0, 4) : [];
   const label = typeof s.label_column === "string" && COLUMN.test(s.label_column) ? s.label_column : null;
   return {
     query: sql,
     title: text(s.title, 160) || "Analysis",
     display: display === "kpis" ? "kpis" : "table",
-    ...((display === "bar" || display === "stacked") && label && values.length ? { chart: { type: display, label, values } } : {}),
+    ...(CHART_TYPES.has(display) && label && values.length ? { chart: { type: display, label, values: display === "pie" ? values.slice(0, 1) : values } } : {}),
   };
 }
 
@@ -172,7 +176,8 @@ export function readPlan(raw) {
   const sections = (Array.isArray(raw?.sections) ? raw.sections : []).map(readSection).filter(Boolean).slice(0, 10);
   if (!title || !sections.length) return null;
   const subtitle = text(raw?.subtitle, 240);
-  return { title, ...(subtitle ? { subtitle } : {}), sections };
+  const batches = Array.isArray(raw?.batches) ? [...new Set(raw.batches.map(String).filter((b) => /^20\d{2}$/.test(b)))].slice(0, 12) : [];
+  return { title, ...(subtitle ? { subtitle } : {}), ...(batches.length ? { batches } : {}), sections };
 }
 
 export async function planFromRequest({ env, request, question, format, today, columns, contacts = false }) {
