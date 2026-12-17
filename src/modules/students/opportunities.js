@@ -229,6 +229,26 @@ export function registerOpportunityRoutes(api, { pool }) {
       return { data: result };
     });
   });
+  // The student accepts or declines their own offer. Accepting a higher-category
+  // offer releases lower ones (the database does it and tells everyone).
+  api.post("/student/offers/:id/respond", async (req) => {
+    const id = z.uuid().parse(req.params.id);
+    const body = z
+      .object({ decision: z.enum(["accept", "decline"]), revision: z.number().int().min(1), confirmed: z.literal(true) })
+      .strict()
+      .parse(req.body);
+    return runStudent(pool, req.actor.id, async (client) => {
+      try {
+        const result = (
+          await client.query("SELECT student.respond_to_offer($1::uuid,$2,$3) AS result", [id, body.decision, body.revision])
+        ).rows[0].result;
+        await activity(client, req.actor.id, `placement.offer.${body.decision}`, id);
+        return { data: result };
+      } catch (error) {
+        throw databaseError(error);
+      }
+    });
+  });
   api.post("/student/opportunities/:id/withdraw", async (req) => {
     const id = z.uuid().parse(req.params.id);
     z.object({ confirmed: z.literal(true) })

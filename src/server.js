@@ -9,7 +9,8 @@ import { createNewsScheduler } from "./modules/news/scheduler.js";
 import { createNewsInbox } from "./modules/news/inbox.js";
 import { createTeamReportScheduler } from "./modules/performance/reports.js";
 import { createDocumentScheduler } from "./modules/documents/scheduler.js";
-let pool, workerPool, redis, app, worker, news, mailer, inbox, teamReports, documents;
+import { createOfferClock } from "./modules/students/offer-clock.js";
+let pool, workerPool, redis, app, worker, news, mailer, inbox, teamReports, documents, offers;
 try {
   const env = readEnv();
   pool = createPool(env.DATABASE_URL, env);
@@ -71,6 +72,7 @@ try {
       await inbox?.stop();
       await teamReports?.stop();
       await documents?.stop();
+      await offers?.stop();
       await mailer?.stop();
       await worker?.stop();
       await workerPool?.end();
@@ -100,6 +102,11 @@ try {
   if (env.DOCUMENT_SCHEDULE !== "off" && env.NODE_ENV !== "test") {
     documents = createDocumentScheduler({ pool, env });
     documents.start();
+  }
+  // Offers not answered by their reply-by date expire. Off with OFFER_EXPIRY=off.
+  if (env.OFFER_EXPIRY !== "off" && env.NODE_ENV !== "test") {
+    offers = createOfferClock({ pool });
+    offers.start();
   }
   // Platform sync worker (GitHub, Hugging Face). Off with SYNC_WORKER=off.
   if (env.SYNC_WORKER !== "off" && env.NODE_ENV !== "test") {
