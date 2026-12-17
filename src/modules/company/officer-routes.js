@@ -1,9 +1,11 @@
 // Placement officer side of the company portal: invitations, drive request
 // review, audience targeting and releasing applicants. Each SQL function
 // re-checks the officer (placement.assert_officer).
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { hashToken, sqlCall } from "./routes.js";
+import { withActor } from "../../integrations/supabase/db.js";
+import { databaseError, httpError } from "../../platform/http/errors.js";
 
 const year = z.string().regex(/^20\d{2}$/);
 const limit = (max) => z.union([z.number().min(0).max(max), z.literal(""), z.null()]);
@@ -102,6 +104,42 @@ export function registerCompanyOfficerRoutes(api, { pool }) {
       ])
       .parse(req.body);
     return { data: await call(req, "SELECT placement.schedule_round($1::uuid,$2,$3::jsonb) AS result", [id(req), round, JSON.stringify(body)]) };
+  });
+
+  // A company's shortlist for one round: preview the match, then apply it.
+  // Applying records the results with the usual round.record action (in
+  // batches of 500, all in one transaction), so the same rules and notices apply.
+  api.post("/placement/drives/:id/rounds/:round/shortlist", { bodyLimit: 120000 }, async (req) => {
+    const round = z.coerce.number().int().min(1).max(20).parse(req.params.round);
+    const body = z
+      .object({
+        usns: z.array(z.string().trim().min(1).max(40)).min(1).max(5000),
+        rest: z.enum(["fail", "absent", "keep"]).default("fail"),
+        apply: z.boolean().default(false),
+      })
+      .strict()
+      .parse(req.body);
+    const driveId = id(req);
+    return withActor(pool, req.actor.id, async (client) => {
+      try {
+        const match = (await client.query("SELECT placement.shortlist_match($1::uuid,$2,$3::text[]) AS m", [driveId, round, body.usns])).rows[0].m;
+        if (!body.apply) return { data: { ...match, applied: false } };
+        if (!match.pass.length) throw httpError(409, "NOTHING_TO_APPLY", "None of these USNs is awaiting this round.");
+        const record = async (rows, result) => {
+          for (let i = 0; i < rows.length; i += 500)
+            await client.query("SELECT public.dsu_placement_mutate('round.record',$1::jsonb,$2::uuid)", [
+              JSON.stringify({ drive_id: driveId, registration_ids: rows.slice(i, i + 500).map((r) => r.id), round, result }),
+              randomUUID(),
+            ]);
+        };
+        await record(match.pass, "pass");
+        if (body.rest !== "keep") await record(match.rest, body.rest);
+        return { data: { ...match, applied: true, recorded: { pass: match.pass.length, [body.rest]: body.rest === "keep" ? 0 : match.rest.length } } };
+      } catch (error) {
+        if (error.code === "NOTHING_TO_APPLY") throw error;
+        throw databaseError(error);
+      }
+    });
   });
 
   api.get("/placement/companies/:id/access", async (req) => ({

@@ -93,4 +93,22 @@ test("round schedules reach the students awaiting the round and follow them", { 
   assert.equal(cancelled.json().data.notified, 1);
   assert.match((await notices(0)).at(-1).title, /^Round schedule cancelled: Technical/);
   assert.deepEqual(await calendar(0), []);
+
+  // A company's shortlist: preview the match, then apply it through round.record.
+  const shortlist = (round, body) => request("POST", `/placement/drives/${drive}/rounds/${round}/shortlist`, "officer", body);
+  const preview = (await shortlist(1, { usns: ["sch-2", "NOPE-1", "SCH-1", " "] })).json();
+  assert.equal(preview.error?.code, "VALIDATION_ERROR", "blank entries are refused");
+  const matched = (await shortlist(1, { usns: ["sch-2", "NOPE-1", "SCH-1"] })).json().data;
+  assert.deepEqual([matched.applied, matched.pass.map((r) => r.usn), matched.rest.length, matched.notAwaiting.map((r) => r.usn), matched.unknown],
+    [false, ["SCH-2"], 0, ["SCH-1"], ["NOPE-1"]]);
+  assert.equal((await db.query("SELECT count(*)::int n FROM placement.round_results WHERE round_number=1")).rows[0].n, 2, "a preview records nothing");
+  assert.equal((await shortlist(1, { usns: ["NOPE-1"], apply: true })).statusCode, 409);
+  const applied = await shortlist(1, { usns: ["SCH-2"], apply: true });
+  assert.equal(applied.statusCode, 200, applied.body);
+  assert.match((await notices(2)).at(-1).title, /^Shortlisted for Technical/);
+  // Round 2: the listed student clears it and the rest are marked not shortlisted.
+  const second2 = (await shortlist(2, { usns: ["SCH-2"], rest: "fail", apply: true })).json().data;
+  assert.deepEqual(second2.recorded, { pass: 1, fail: 1 });
+  assert.match((await notices(0)).at(-1).title, /^Not shortlisted after Technical/);
+  assert.equal((await request("POST", `/placement/drives/${drive}/rounds/1/shortlist`, "s0", { usns: ["SCH-0"] })).statusCode, 403);
 });

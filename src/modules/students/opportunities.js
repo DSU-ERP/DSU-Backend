@@ -229,6 +229,18 @@ export function registerOpportunityRoutes(api, { pool }) {
       return { data: result };
     });
   });
+  // Email for important placement updates: on unless the student turns it off.
+  api.get("/student/settings/placement-mail", async (req) =>
+    runStudent(pool, req.actor.id, async (client) => ({
+      data: (await client.query("SELECT student.placement_mail_setting() AS s")).rows[0].s,
+    })),
+  );
+  api.post("/student/settings/placement-mail", async (req) => {
+    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(req.body);
+    return runStudent(pool, req.actor.id, async (client) => ({
+      data: (await client.query("SELECT student.placement_mail_setting($1) AS s", [enabled])).rows[0].s,
+    }));
+  });
   // The student accepts or declines their own offer. Accepting a higher-category
   // offer releases lower ones (the database does it and tells everyone).
   api.post("/student/offers/:id/respond", async (req) => {
