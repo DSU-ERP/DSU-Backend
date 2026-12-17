@@ -130,7 +130,7 @@ test("a declined or revoked offer returns the registration to selected", { timeo
   await act("offer.create", { drive_id: d.id, registration_ids: [reg.id] });
   assert.equal(await statusOf(reg.id), "placed");
   const offerRow = async () => (await db.query("SELECT * FROM placement.offers WHERE registration_id=$1", [reg.id])).rows[0];
-  const notices = async () => Number((await db.query("SELECT count(*) n FROM student.notifications n JOIN erp.memberships m ON m.user_id=n.user_id WHERE m.student_id=$1", [students[0]])).rows[0].n);
+  const notices = async () => Number((await db.query("SELECT count(*) n FROM student.notifications n JOIN erp.memberships m ON m.user_id=n.user_id WHERE m.student_id=$1 AND (n.title LIKE 'You have been selected%' OR n.title LIKE 'Offer from%')", [students[0]])).rows[0].n);
   const before = await notices();
 
   let o = await offerRow();

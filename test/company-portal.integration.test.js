@@ -228,6 +228,12 @@ test("company portal: invites, isolation, review, audience, consent and results"
     assert.equal((await ok("GET", `/company/drives/${driveA}`, "hrA")).selected, 1);
     const events = (await db.query("SELECT count(*)::int n FROM placement.events WHERE action='company.round.record' AND drive_id=$1", [driveA])).rows[0].n;
     assert.equal(events, 3);
+    // The student hears about each round the company recorded, without the company's remarks.
+    const told = (await db.query(
+      "SELECT n.title,n.body FROM student.notifications n JOIN erp.memberships m ON m.user_id=n.user_id JOIN placement.registrations r ON r.student_id=m.student_id WHERE r.id=$1 AND n.href LIKE '%'||$2 AND (n.title LIKE 'Shortlisted%' OR n.title LIKE 'You have been selected%') ORDER BY n.created_at,n.title",
+      [reg, driveA])).rows.map((n) => n.title.split(":")[0]);
+    assert.equal(told.filter((title) => title.startsWith("Shortlisted for")).length, 2);
+    assert.equal(told.filter((title) => title === "You have been selected").length, 1);
   });
 
   await t.test("a change to a live drive waits for approval; the live drive is unchanged meanwhile", async () => {

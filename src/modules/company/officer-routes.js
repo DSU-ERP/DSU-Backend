@@ -80,6 +80,30 @@ export function registerCompanyOfficerRoutes(api, { pool }) {
     return { data: await call(req, "SELECT placement.release_applicants($1::uuid,$2) AS result", [id(req), release]) };
   });
 
+  // Round schedules: every round of a drive, and scheduling / rescheduling / cancelling one.
+  api.get("/placement/drives/:id/rounds", async (req) => ({
+    data: await call(req, "SELECT placement.round_plan($1::uuid) AS result", [id(req)]),
+  }));
+  api.post("/placement/drives/:id/rounds/:round", { bodyLimit: 5000 }, async (req) => {
+    const round = z.coerce.number().int().min(1).max(20).parse(req.params.round);
+    const local = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, "Enter a valid date and time.");
+    const body = z
+      .union([
+        z.object({ cancel: z.literal(true), revision: z.number().int().min(1) }).strict(),
+        z.object({
+          starts_at: local,
+          ends_at: local,
+          mode: z.enum(["on-campus", "online"]),
+          venue: z.string().trim().max(300).default(""),
+          meeting_link: z.string().trim().max(500).default(""),
+          instructions: z.string().trim().max(2000).default(""),
+          revision: z.number().int().min(1).optional(),
+        }).strict(),
+      ])
+      .parse(req.body);
+    return { data: await call(req, "SELECT placement.schedule_round($1::uuid,$2,$3::jsonb) AS result", [id(req), round, JSON.stringify(body)]) };
+  });
+
   api.get("/placement/companies/:id/access", async (req) => ({
     data: await call(req, "SELECT placement.company_access($1::uuid) AS result", [id(req)]),
   }));

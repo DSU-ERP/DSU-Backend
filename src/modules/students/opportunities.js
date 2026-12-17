@@ -193,11 +193,15 @@ export function registerOpportunityRoutes(api, { pool }) {
             [id, official.id],
           )
         ).rows[0] || null;
+      const schedules = (
+        await client.query("SELECT student.round_schedules($1::uuid) AS s", [id])
+      ).rows[0].s;
       return {
         data: {
           ...drive,
           eligibility: opportunityEligibility(official, drive, highest),
           application,
+          schedules,
         },
       };
     });
