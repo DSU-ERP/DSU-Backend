@@ -350,4 +350,28 @@ test("Company-portal drive requests: an officer reviews, then the owner approves
   await withActor(pool, asha, (c) => c.query("SELECT placement.decide_publish_request($1, '{\"decision\":\"approve\"}')", [pr]));
   assert.equal((await db.query("SELECT published, submitted_by, approved_by FROM placement.drives WHERE id=$1", [driveId])).rows[0].published, true);
   assert.equal((await db.query("SELECT status FROM company.drive_requests WHERE id=$1", [request.id])).rows[0].status, "approved");
+
+  // The owner asks for changes: the request goes back to the company, and once the company
+  // resubmits it an officer can review it again (it used to stay "already reviewed").
+  const second = (await db.query(
+    `INSERT INTO company.drive_requests(company_id, kind, status, title, package_lpa, rounds, created_by)
+     VALUES($1,'new','submitted','Analyst',7,ARRAY['Interview'],$2) RETURNING id`, [company, recruiter])).rows[0].id;
+  const reviewSecond = (who) => app.inject({ method: "POST", url: `/api/v1/placement/company-requests/${second}/review`, headers: { authorization: `Bearer ${who}` }, payload: { decision: "approve", audience: { batches: [batch] } } });
+  const forwarded = (await reviewSecond("ravi")).json().data;
+  assert.equal(forwarded.status, "waiting_for_owner");
+  await withActor(pool, asha, (c) => c.query("SELECT placement.decide_publish_request($1, '{\"decision\":\"changes\",\"comment\":\"Add the bond details\"}')", [forwarded.publishRequestId]));
+  const back = (await db.query("SELECT status, officer_reviewed_at, drive_id FROM company.drive_requests WHERE id=$1", [second])).rows[0];
+  assert.deepEqual([back.status, back.officer_reviewed_at, back.drive_id], ["returned", null, null]);
+  assert.equal((await db.query("SELECT status FROM placement.drives WHERE id=$1", [forwarded.driveId])).rows[0].status, "cancelled");
+  await db.query("UPDATE company.drive_requests SET status='submitted', submitted_at=now() WHERE id=$1", [second]);
+  const again = await reviewSecond("ravi");
+  assert.equal(again.statusCode, 200, again.body);
+  assert.equal(again.json().data.status, "waiting_for_owner");
+  assert.notEqual(again.json().data.driveId, forwarded.driveId, "a fresh drive is prepared from the resubmitted request");
+
+  // The company withdraws while the owner's approval is pending: the old approval is superseded.
+  const pending = again.json().data.publishRequestId;
+  await db.query("UPDATE company.drive_requests SET status='draft' WHERE id=$1", [second]);
+  assert.equal((await db.query("SELECT status FROM placement.publish_requests WHERE id=$1", [pending])).rows[0].status, "superseded");
+  assert.equal((await db.query("SELECT officer_reviewed_at FROM company.drive_requests WHERE id=$1", [second])).rows[0].officer_reviewed_at, null);
 });

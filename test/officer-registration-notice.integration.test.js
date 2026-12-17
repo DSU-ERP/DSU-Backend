@@ -59,4 +59,22 @@ test("students registered by an officer are notified and emailed", { timeout: 18
   // A direct database write (imports, fixtures) sends nothing.
   await db.query("INSERT INTO placement.registrations(drive_id,student_id,consent_at) VALUES($1,$2,now())", [drive, students[4]]);
   assert.equal((await notices(4)).length, 0);
+
+  // An officer-registered student has not shared their profile yet; the notice asks them to.
+  const view = async (who) => (await app.inject({ url: `/api/v1/student/opportunities/${drive}`, headers: { authorization: "Bearer " + who } })).json().data.application;
+  assert.equal((await view("s0")).shared, false);
+  assert.equal((await view("s3")).shared, true, "a student's own application is shared");
+  const body = (await db.query("SELECT body FROM student.notifications WHERE user_id=$1 AND title LIKE 'Registered for %'", [users[0]])).rows[0].body;
+  assert.match(body, /confirm sharing your profile/);
+  const share = (who, payload) => app.inject({ method: "POST", url: `/api/v1/student/opportunities/${drive}/share`, headers: { authorization: "Bearer " + who }, payload });
+  assert.equal((await share("s0", { consent: false })).statusCode, 400);
+  const shared = await share("s0", { consent: true });
+  assert.equal(shared.statusCode, 200, shared.body);
+  assert.equal((await view("s0")).shared, true);
+  assert.deepEqual((await share("s0", { consent: true })).json().data, { alreadyShared: true });
+  // A student who is not registered cannot share.
+  const other = (await db.query(
+    `INSERT INTO placement.drives(company_id,title,package_lpa,academic_year,batch,rounds,status,published)
+     VALUES($1,'Support',8,'2026-27','2027',ARRAY['HR'],'upcoming',true) RETURNING id`, [company])).rows[0].id;
+  assert.equal((await app.inject({ method: "POST", url: `/api/v1/student/opportunities/${other}/share`, headers: { authorization: "Bearer s1" }, payload: { consent: true } })).statusCode, 404);
 });

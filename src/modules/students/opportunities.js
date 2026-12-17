@@ -162,7 +162,7 @@ export function registerOpportunityRoutes(api, { pool }) {
       const highest = await highestRank(client, official.id);
       const applications = (
         await client.query(
-          "SELECT drive_id,status,current_round FROM placement.registrations WHERE student_id=$1",
+          "SELECT drive_id,status,current_round,consent_at IS NOT NULL AS shared FROM placement.registrations WHERE student_id=$1",
           [official.id],
         )
       ).rows;
@@ -189,7 +189,7 @@ export function registerOpportunityRoutes(api, { pool }) {
       const application =
         (
           await client.query(
-            "SELECT id,status,current_round FROM placement.registrations WHERE drive_id=$1 AND student_id=$2",
+            "SELECT id,status,current_round,consent_at IS NOT NULL AS shared FROM placement.registrations WHERE drive_id=$1 AND student_id=$2",
             [id, official.id],
           )
         ).rows[0] || null;
@@ -227,6 +227,26 @@ export function registerOpportunityRoutes(api, { pool }) {
       }
       if (!result.alreadyApplied) await activity(client, req.actor.id, "placement.applied", id);
       return { data: result };
+    });
+  });
+  // A student registered by the placement office confirms sharing their profile
+  // (and optionally a resume) with the company; until then the company does not see them.
+  api.post("/student/opportunities/:id/share", async (req) => {
+    const id = z.uuid().parse(req.params.id);
+    const body = z
+      .object({ consent: z.literal(true), resumeFileId: z.uuid().nullable().optional() })
+      .strict()
+      .parse(req.body);
+    return runStudent(pool, req.actor.id, async (client) => {
+      try {
+        const result = (
+          await client.query("SELECT student.share_application($1::uuid,$2::uuid,true) AS result", [id, body.resumeFileId || null])
+        ).rows[0].result;
+        if (!result.alreadyShared) await activity(client, req.actor.id, "placement.shared", id);
+        return { data: result };
+      } catch (error) {
+        throw databaseError(error);
+      }
     });
   });
   // Email for important placement updates: on unless the student turns it off.

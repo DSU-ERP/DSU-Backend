@@ -116,5 +116,13 @@ test("students answer offers, acceptance releases lower offers and unanswered of
   // Expired and released offers cannot be decided by the officer either.
   const lowRow = (await db.query("SELECT id,revision FROM placement.offers WHERE registration_id=$1", [regular])).rows[0];
   await act("offer.decide", { id: lowRow.id, revision: lowRow.revision, status: "accepted" }, 409);
+  // An imported offer (no reply-by date) is read-only for the student; the officer records decisions.
+  const importedReg = await offerFor(await drive("SheetCo", 9), 1);
+  await db.query("UPDATE placement.offers SET respond_by=NULL WHERE registration_id=$1", [importedReg]);
+  const imported = await offerIn("s1", "SheetCo");
+  assert.deepEqual([imported.can_respond, imported.recorded_by_office], [false, true]);
+  assert.match((await respond("s1", imported, "decline")).json().error.message, /recorded by the placement office/);
+  assert.equal((await offerIn("s1", "SheetCo")).status, "offered");
+  await act("offer.decide", { id: imported.id, revision: imported.revision, status: "accepted" });
   void intern;
 });

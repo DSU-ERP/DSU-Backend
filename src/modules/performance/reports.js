@@ -263,6 +263,11 @@ export function createTeamReportScheduler({ pool, env, request = fetch }) {
       await workerTransaction(pool, (client) => client.query("SELECT placement.send_ownership_reminders($1)", [today])).catch((error) =>
         console.error(JSON.stringify({ event: "ownership_reminders_failed", code: error?.code })),
       );
+    // Drives past their date but still open: remind the responsible officer to close them.
+    if (istHourNow() >= 8)
+      await workerTransaction(pool, (client) => client.query("SELECT placement.send_closing_reminders($1)", [today])).catch((error) =>
+        console.error(JSON.stringify({ event: "closing_reminders_failed", code: error?.code })),
+      );
     await workerTransaction(pool, (client) => client.query("DELETE FROM friday_exec.viewers WHERE created_at < now() - interval '1 day'")).catch(() => {});
     // Monday before the hour: wait. Any later day: catch up if the week was missed.
     if (running || (today === weekStart(today) && istHourNow() < hour)) return;

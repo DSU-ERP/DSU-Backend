@@ -114,7 +114,7 @@ export function registerCompanyOfficerRoutes(api, { pool }) {
     const body = z
       .object({
         usns: z.array(z.string().trim().min(1).max(40)).min(1).max(5000),
-        rest: z.enum(["fail", "absent", "keep"]).default("fail"),
+        rest: z.enum(["fail", "absent", "keep"]).default("keep"),
         apply: z.boolean().default(false),
       })
       .strict()

@@ -114,7 +114,9 @@ test("drive.save keeps status and other fields that the update leaves out", { ti
   // Explicit values still apply, including reopening and clearing.
   drive = (await act("drive.save", { ...base, id: drive.id, revision: drive.revision, status: "cancelled" })).data;
   assert.equal(drive.status, "cancelled");
-  drive = (await act("drive.save", { ...base, id: drive.id, revision: drive.revision, status: "upcoming", description: "", drive_date: "", registration_deadline: "", branches: [] })).data;
+  // Moving back reopens the drive and needs a reason.
+  assert.match((await act("drive.save", { ...base, id: drive.id, revision: drive.revision, status: "upcoming" }, 409)).error.message, /Give a reason for reopening/);
+  drive = (await act("drive.save", { ...base, id: drive.id, revision: drive.revision, status: "upcoming", reopen_reason: "Company rescheduled", description: "", drive_date: "", registration_deadline: "", branches: [] })).data;
   assert.equal(drive.status, "upcoming");
   assert.equal(drive.description, "");
   assert.equal(drive.drive_date, null);
