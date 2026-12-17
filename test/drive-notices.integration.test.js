@@ -63,6 +63,10 @@ test("publishing a drive notifies only students who meet every criterion", { tim
   const report = (await app.inject({ url: "/api/v1/placement/drive?id=" + live.id, headers: { authorization: "Bearer o" } })).json().data;
   assert.equal(report.counts.notified, 3);
   assert.equal(report.counts.eligible, 4); // includes the eligible student without an account yet
+  // Each figure opens a list of exactly the students it counts.
+  const listed = async (pool) => (await app.inject({ url: `/api/v1/placement/drive?id=${live.id}&pool=${pool}`, headers: { authorization: "Bearer o" } })).json().data.pagination.total;
+  for (const [figure, pool] of [["eligible", "all-eligible"], ["notified", "notified"], ["placed", "placed"], ["registered", "registered"], ["selected", "selected"]])
+    assert.equal(await listed(pool), Number(report.counts[figure]), `${figure} figure matches its list`);
 
   // Tightening CGPA tells the students who no longer qualify, and forgets their notice...
   const tightened = (await act("drive.save", { ...fields, id: live.id, revision: relaxed.revision, published: true, min_cgpa: "8.5" })).json().data;
