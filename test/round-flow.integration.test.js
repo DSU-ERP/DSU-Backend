@@ -93,6 +93,18 @@ test("round flow: order, completion, round 1 options, removal, Excel", { timeout
   // Round 2 cannot be completed while student 0 has no result.
   assert.equal((await post(`/placement/drives/${drive.id}/rounds/2/complete`, {})).statusCode, 409);
 
+  // Round 1 "Select all registered": each registered student awaiting round 1 is told once.
+  const second = await act("drive.save", { company_name: "Kite", title: "Analyst", package_lpa: 9, academic_year: "2026-27", batch: "2027",
+    min_cgpa: 6, max_backlogs: 0, rounds: ["Test", "HR"], status: "upcoming", drive_date: day(12), registration_deadline: day(6), published: true });
+  await act("registration.add", { drive_id: second.id, student_ids: [students[2], students[3]], override_interest: true });
+  const pick = await post(`/placement/drives/${second.id}/rounds/1/select-registered`, {});
+  assert.equal(pick.statusCode, 200, pick.body);
+  assert.equal(pick.json().data.selected, 2);
+  assert.equal((await post(`/placement/drives/${second.id}/rounds/1/select-registered`, {})).json().data.selected, 0, "told once");
+  assert.equal((await told(2, "Selected for Test")).length, 1);
+  const plan2 = (await app.inject({ method: "GET", url: `/api/v1/placement/drives/${second.id}/rounds`, headers: { authorization: "Bearer officer" } })).json().data;
+  assert.deepEqual([plan2[0].registeredWaiting, plan2[0].registeredSelected], [0, 2]);
+
   // Removal: another officer cannot; the poster can, and the student is told.
   const reg = (await db.query("SELECT id FROM placement.registrations WHERE drive_id=$1 AND student_id=$2", [drive.id, students[1]])).rows[0].id;
   assert.equal((await post(`/placement/registrations/${reg}/remove`, {}, "other")).statusCode, 403);

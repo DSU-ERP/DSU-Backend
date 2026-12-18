@@ -160,6 +160,10 @@ export function registerCompanyOfficerRoutes(api, { pool }) {
   });
 
   // Marks a round complete when every student who reached it already has a result.
+  // Round 1: every registered student is selected to take it, and told.
+  api.post("/placement/drives/:id/rounds/1/select-registered", { bodyLimit: 1000 }, async (req) => ({
+    data: await call(req, "SELECT placement.select_registered_round1($1::uuid) AS result", [id(req)]),
+  }));
   api.post("/placement/drives/:id/rounds/:round/complete", { bodyLimit: 1000 }, async (req) => {
     const round = z.coerce.number().int().min(1).max(20).parse(req.params.round);
     return { data: await call(req, "SELECT placement.complete_round($1::uuid,$2) AS result", [id(req), round]) };
