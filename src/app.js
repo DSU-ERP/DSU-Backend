@@ -10,6 +10,7 @@ import { z } from "zod";
 import { httpError, sameSecret, isPendingMigration } from "./platform/http/errors.js";
 import { schemaStatus } from "./platform/database/readiness.js";
 import { createMetrics, metricsAllowed } from "./platform/http/metrics.js";
+import { createPresence } from "./platform/http/presence.js";
 import { authVerifier } from "./modules/identity/auth.js";
 import { registerIdentityRoutes, forgetSession, clearSessions, resolveSession } from './modules/identity/routes.js';
 import { forgetStudentContext, clearStudentContexts } from './modules/students/context.js';
@@ -65,7 +66,9 @@ export async function buildApp({
     connectionTimeout: 100000, // above the web proxy's longest (90 s) AI deadline
     trustProxy: env.TRUST_PROXY === "1" ? 1 : false,
   });
-  const metrics = createMetrics({ pool });
+  // Online-now counts for the Metrics page; the role comes from the cached session lookup.
+  const presence = createPresence({ redis, roleOf: async (id) => (await resolveSession(pool, id)).role });
+  const metrics = createMetrics({ pool, presence });
   await app.register(helmet);
   await app.register(cors, {
     origin: (env.CORS_ORIGINS || "")
@@ -243,6 +246,10 @@ export async function buildApp({
       if (!token || token.length > 8192)
         throw httpError(401, "UNAUTHENTICATED", "Sign in to continue.");
       req.actor = await verify(token);
+    });
+    // Mark the user as online (at most once a minute; never delays the response).
+    api.addHook("onResponse", async (req, reply) => {
+      if (req.actor?.id && reply.statusCode < 500) presence.seen(req.actor.id).catch(() => {});
     });
     // Cached identity (/session, student context) is invalidated by writes:
     // a user's own write may change their onboarding state, and writes that

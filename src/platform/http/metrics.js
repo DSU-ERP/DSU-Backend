@@ -4,7 +4,7 @@ import { isPrivateDatabaseHost } from "../database/private-host.js";
 // Prometheus metrics for the VPS monitoring stack (VictoriaMetrics + Grafana).
 // Labels are bounded: route PATTERNS (e.g. /api/v1/placement/:resource), never
 // raw URLs, user ids or query strings.
-export function createMetrics({ pool } = {}) {
+export function createMetrics({ pool, presence } = {}) {
   const registry = new client.Registry();
   client.collectDefaultMetrics({ register: registry }); // event loop lag, heap, GC, CPU
 
@@ -31,6 +31,20 @@ export function createMetrics({ pool } = {}) {
         this.set({ state: "total" }, pool.totalCount ?? 0);
         this.set({ state: "idle" }, pool.idleCount ?? 0);
         this.set({ state: "waiting" }, pool.waitingCount ?? 0);
+      },
+    });
+
+  if (presence)
+    new client.Gauge({
+      name: "dsu_online_users",
+      help: "Signed-in users active in the last 5 minutes, by role (counts only)",
+      labelNames: ["role"],
+      registers: [registry],
+      async collect() {
+        try {
+          const counts = await presence.counts();
+          for (const [role, n] of Object.entries(counts)) this.set({ role }, n);
+        } catch {}
       },
     });
 

@@ -16,7 +16,11 @@ const P95 = `histogram_quantile(0.95, sum by (le) (rate(${API}_bucket{${SELF}}[5
 const NET = 'device!~"lo|veth.*|br-.*|docker.*"';
 
 /** Headline numbers. warn/bad: thresholds where higher is worse (lowerIsBad flips it). */
+const ONLINE = (role) => `max(dsu_online_users{role="${role}"}) or vector(0)`;
 export const STATS = [
+  { key: "online_students", label: "Students online now", unit: "count", query: ONLINE("student") },
+  { key: "online_officers", label: "Officers online now", unit: "count", query: ONLINE("officer") },
+  { key: "online_peak", label: "Peak students online (24 h)", unit: "count", query: `max_over_time((${ONLINE("student")})[24h:1m])` },
   { key: "cpu", label: "Server CPU", unit: "percent", query: CPU, warn: 70, bad: 85 },
   { key: "ram", label: "Server RAM", unit: "percent", query: MEM, warn: 80, bad: 90 },
   { key: "disk", label: "Disk used", unit: "percent", query: DISK, warn: 70, bad: 80 },
@@ -33,6 +37,13 @@ export const STATS = [
 
 /** Charts, grouped into sections. Each line: [query, legend] where {{label}} is filled from the series. */
 export const CHARTS = [
+  {
+    section: "Traffic",
+    key: "online",
+    title: "Users online (active in the last 5 minutes)",
+    unit: "count",
+    lines: [[ONLINE("student"), "Students"], [ONLINE("officer"), "Officers"]],
+  },
   { section: "Traffic", key: "sites", title: "Requests by site", unit: "rate", lines: [['sum by (host) (rate(caddy_http_requests_total{host=~"__SITES__"}[2m]))', "{{host}}"]] },
   {
     section: "Traffic",
