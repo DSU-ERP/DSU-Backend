@@ -104,6 +104,17 @@ test("round flow: order, completion, round 1 options, removal, Excel", { timeout
   assert.equal((await told(2, "Selected for Test")).length, 1);
   const plan2 = (await app.inject({ method: "GET", url: `/api/v1/placement/drives/${second.id}/rounds`, headers: { authorization: "Bearer officer" } })).json().data;
   assert.deepEqual([plan2[0].registeredWaiting, plan2[0].registeredSelected], [0, 2]);
+  // Running a drive counts as outreach: the poster gets a converted record for that company and year.
+  const auto = (await db.query("SELECT o.officer_id, o.status, o.automatic FROM placement.outreach o JOIN placement.companies c ON c.id=o.company_id WHERE c.name='Kite'")).rows;
+  assert.deepEqual(auto.map((r) => [r.officer_id, r.status, r.automatic]), [[officer, "approached", true]]);
+  // Nobody passes round 1: completing it closes the drive, so round 2 cannot be scheduled.
+  const before = (await db.query("SELECT count(*)::int n FROM student.notifications WHERE title LIKE 'Drive updated%'")).rows[0].n;
+  const none = await post(`/placement/drives/${second.id}/rounds/1/shortlist`, { usns: [], complete: true, apply: true });
+  assert.equal(none.statusCode, 200, none.body);
+  assert.equal(none.json().data.closed, true);
+  assert.equal((await db.query("SELECT status FROM placement.drives WHERE id=$1", [second.id])).rows[0].status, "completed");
+  assert.equal((await post(`/placement/drives/${second.id}/rounds/2`, slot(9))).statusCode, 409);
+  assert.equal((await db.query("SELECT count(*)::int n FROM student.notifications WHERE title LIKE 'Drive updated%'")).rows[0].n, before, "closing is quiet");
 
   // Removal: another officer cannot; the poster can, and the student is told.
   const reg = (await db.query("SELECT id FROM placement.registrations WHERE drive_id=$1 AND student_id=$2", [drive.id, students[1]])).rows[0].id;

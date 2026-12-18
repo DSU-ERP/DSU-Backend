@@ -148,9 +148,11 @@ export function registerCompanyOfficerRoutes(api, { pool }) {
           await record(match.rest, body.rest);
           await client.query("SELECT set_config('placement.notify_via_override','',true)");
         }
-        if (body.complete) await client.query("SELECT placement.complete_round($1::uuid,$2)", [driveId, round]);
+        const closed = body.complete
+          ? (await client.query("SELECT placement.complete_round($1::uuid,$2) AS r", [driveId, round])).rows[0].r?.closed === true
+          : false;
         return {
-          data: { ...match, applied: true, completed: body.complete, recorded: { pass: match.pass.length, [body.rest]: body.rest === "keep" ? 0 : match.rest.length } },
+          data: { ...match, applied: true, completed: body.complete, closed, recorded: { pass: match.pass.length, [body.rest]: body.rest === "keep" ? 0 : match.rest.length } },
         };
       } catch (error) {
         if (error.code === "NOTHING_TO_APPLY" || error.code === "NO_USNS") throw error;
