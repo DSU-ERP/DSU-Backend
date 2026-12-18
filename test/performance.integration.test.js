@@ -184,6 +184,18 @@ test("Outreach, team view and weekly report", { timeout: 180000 }, async (t) => 
   assert.equal(team.department.placed, 2);
   const week = (await call("GET", "placement/team?period=week", "chief")).body.data;
   assert.equal(week.period.from, weekStart(today));
+  // Monthly and weekly targets: kept with the year's, compared with that period's numbers.
+  assert.equal(a.periodAchievement, null, "a year view has no period target");
+  assert.equal(week.officers.find((o) => o.id === asha).periodAchievement, null, "no weekly target set yet");
+  assert.equal((await call("POST", `placement/team/targets/${asha}`, "chief", { cohort: year, companies: 2, offers: 4, placed: 4,
+    month: { companies: 2, offers: 0, placed: 0 }, week: { companies: 1, offers: 0, placed: 0 } })).status, 200);
+  assert.equal((await call("POST", `placement/team/targets/${asha}`, "chief", { cohort: year, companies: 2, offers: 4, placed: 4, week: { companies: -1, offers: 0, placed: 0 } })).status, 400);
+  const weekly = (await call("GET", "placement/team?period=week", "chief")).body.data.officers.find((o) => o.id === asha);
+  assert.deepEqual([weekly.target.week, weekly.target.month], [{ companies: 1, offers: 0, placed: 0 }, { companies: 2, offers: 0, placed: 0 }]);
+  assert.equal(weekly.periodAchievement.percent, Math.min(100, weekly.metrics.converted * 100));
+  const monthly = (await call("GET", "placement/team?period=month", "chief")).body.data.officers.find((o) => o.id === asha);
+  assert.equal(monthly.periodAchievement.percent, Math.min(100, (monthly.metrics.converted / 2) * 100));
+  assert.equal((await call("GET", "placement/team?period=year", "chief")).body.data.officers.find((o) => o.id === asha).achievement.percent, 50, "the year's achievement is unchanged");
   const drill = (await call("GET", `placement/team/officers/${asha}`, "chief")).body.data;
   assert.equal(drill.entries.length, 3);
   assert.ok(drill.activity.length >= 5);

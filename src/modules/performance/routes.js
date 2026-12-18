@@ -179,12 +179,18 @@ export function registerPerformanceRoutes(api, { pool, env, request = fetch }) {
 
   api.post("/placement/team/targets/:officerId", { bodyLimit: 1000 }, async (req) => {
     const { officerId } = z.object({ officerId: z.uuid() }).strict().parse(req.params);
+    const measures = {
+      companies: z.number().int().min(0).max(10000),
+      offers: z.number().int().min(0).max(100000),
+      placed: z.number().int().min(0).max(100000),
+    };
     const body = z
       .object({
         cohort,
-        companies: z.number().int().min(0).max(10000),
-        offers: z.number().int().min(0).max(100000),
-        placed: z.number().int().min(0).max(100000),
+        ...measures,
+        // Optional: the same three measures for every month / every week of the year.
+        month: z.object(measures).strict().optional(),
+        week: z.object(measures).strict().optional(),
       })
       .strict()
       .parse(req.body ?? {});

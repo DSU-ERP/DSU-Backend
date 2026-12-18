@@ -197,11 +197,18 @@ async function distinctPlaced(client, officerIds, { from, to, cohort = null }) {
 
 export async function targets(client, officerIds, cohort) {
   const { rows } = await client.query(
-    `SELECT officer_id, companies, offers, placed, updated_at AS "updatedAt" FROM placement.officer_targets
+    `SELECT officer_id, companies, offers, placed, month_companies, month_offers, month_placed,
+            week_companies, week_offers, week_placed, updated_at AS "updatedAt" FROM placement.officer_targets
      WHERE officer_id = ANY($1::uuid[]) AND cohort_year = $2`,
     [officerIds, cohort],
   );
-  return new Map(rows.map(({ officer_id, ...t }) => [officer_id, t]));
+  // Monthly and weekly targets apply to every month / week of the academic year.
+  return new Map(rows.map((r) => [r.officer_id, {
+    companies: r.companies, offers: r.offers, placed: r.placed,
+    month: { companies: r.month_companies, offers: r.month_offers, placed: r.month_placed },
+    week: { companies: r.week_companies, offers: r.week_offers, placed: r.week_placed },
+    updatedAt: r.updatedAt,
+  }]));
 }
 
 /** Achievement against the year's target: the mean of each set target, each capped at 100%. */
@@ -292,9 +299,12 @@ export async function teamView(client, { kind = "week", day, today = istToday() 
   const officers = list
     .map((o) => {
       const m = now.get(o.id), y = yearM.get(o.id);
+      const t = tg.get(o.id) ?? null;
       return {
         ...o, metrics: m, previous: before.get(o.id), ratio: ratio(m), yearMetrics: y,
-        target: tg.get(o.id) ?? null, achievement: achievement(tg.get(o.id), y),
+        target: t, achievement: achievement(t, y),
+        // This week's or month's numbers against the weekly / monthly target.
+        periodAchievement: p.kind === "week" || p.kind === "month" ? achievement(t?.[p.kind], m) : null,
       };
     })
     // Former officers stay only while they have records in the period.
@@ -370,6 +380,8 @@ export async function officerSummary(client, officerId, today = istToday()) {
   }
   const year = cohortYear(today);
   const target = (await targets(client, [officerId], year)).get(officerId) ?? null;
+  out.week.achievement = achievement(target?.week, out.week.metrics);
+  out.month.achievement = achievement(target?.month, out.month.metrics);
   return { ...out, target, achievement: achievement(target, out.year.metrics), cohort: year, cohortLabel: cohortLabel(year) };
 }
 
@@ -546,8 +558,13 @@ export async function setTarget(client, actor, officerId, cohort, t) {
   const ok = await client.query("SELECT 1 FROM placement.officer_people() WHERE user_id = $1", [officerId]);
   if (!ok.rowCount) throw httpError(404, "TARGET_OFFICER", "That officer does not exist.");
   await client.query(
-    `INSERT INTO placement.officer_targets(officer_id, cohort_year, companies, offers, placed, set_by) VALUES($1,$2,$3,$4,$5,$6)
-     ON CONFLICT (officer_id, cohort_year) DO UPDATE SET companies=$3, offers=$4, placed=$5, set_by=$6, updated_at=now()`,
-    [officerId, cohort, t.companies, t.offers, t.placed, actor],
+    `INSERT INTO placement.officer_targets(officer_id, cohort_year, companies, offers, placed, set_by,
+       month_companies, month_offers, month_placed, week_companies, week_offers, week_placed)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+     ON CONFLICT (officer_id, cohort_year) DO UPDATE SET companies=$3, offers=$4, placed=$5, set_by=$6,
+       month_companies=$7, month_offers=$8, month_placed=$9, week_companies=$10, week_offers=$11, week_placed=$12, updated_at=now()`,
+    [officerId, cohort, t.companies, t.offers, t.placed, actor,
+     t.month?.companies ?? 0, t.month?.offers ?? 0, t.month?.placed ?? 0,
+     t.week?.companies ?? 0, t.week?.offers ?? 0, t.week?.placed ?? 0],
   );
 }
