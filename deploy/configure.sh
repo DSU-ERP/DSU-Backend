@@ -99,6 +99,13 @@ GOTRUE_MAILER_URLPATHS_INVITE=/auth/v1/verify
 GOTRUE_MAILER_URLPATHS_CONFIRMATION=/auth/v1/verify
 GOTRUE_MAILER_URLPATHS_RECOVERY=/auth/v1/verify
 GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE=/auth/v1/verify
+# Auth emails link straight to the website with token_hash, so they work on any
+# device (the default ?code= links only work in the browser that asked).
+GOTRUE_MAILER_TEMPLATES_CONFIRMATION=http://web:3000/auth-mail/confirmation.html
+GOTRUE_MAILER_TEMPLATES_RECOVERY=http://web:3000/auth-mail/recovery.html
+GOTRUE_MAILER_TEMPLATES_INVITE=http://web:3000/auth-mail/invite.html
+GOTRUE_MAILER_TEMPLATES_MAGIC_LINK=http://web:3000/auth-mail/magic-link.html
+GOTRUE_MAILER_TEMPLATES_EMAIL_CHANGE=http://web:3000/auth-mail/email-change.html
 GOTRUE_RATE_LIMIT_EMAIL_SENT=60
 GOTRUE_SECURITY_REFRESH_TOKEN_ROTATION_ENABLED=true
 GOTRUE_LOG_LEVEL=warn
