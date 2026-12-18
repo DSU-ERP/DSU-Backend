@@ -149,6 +149,26 @@ test(
       },
     );
     await t.test(
+      "the USN fills in batch, year and branch; record name and phone stay; no interests needed",
+      async () => {
+        const id = await record("usn.student@university.invalid");
+        await db.query("UPDATE erp.students SET enrollment_no='ENG23RA0001', source_batch='2027' WHERE id=$1", [id]);
+        const who = await user("usn.student@university.invalid");
+        const result = await request(who, {
+          details: { fullName: "Typed name", phone: "1111111111", linkedin: "https://linkedin.com/in/example", leetcode: "https://leetcode.com/u/example" },
+          academic: { enrollmentNo: "IGNORED", yearOfStudy: "1", cgpa: "" },
+          step: 3, revision: 0, complete: true, consent: true,
+        });
+        assert.equal(result.status, "completed");
+        const saved = (await request(who)).profile;
+        assert.deepEqual(
+          [saved.details.fullName, saved.details.phone, saved.details.specialization, saved.details.graduationYear, saved.details.school, saved.details.leetcode],
+          ["Official Student", "0000000000", "Robotics and Artificial Intelligence", "2027", "Engineering", "https://leetcode.com/u/example"],
+        );
+        assert.equal((await db.query("SELECT academic->>'yearOfStudy' y FROM student.registration_drafts WHERE user_id=$1", [who])).rows[0].y, "4", "year of study from the USN, not the typed 1");
+      },
+    );
+    await t.test(
       "completion links the exact verified record and never changes academics",
       async () => {
         const result = await request(matchedUser, payload({ revision: 1 }));

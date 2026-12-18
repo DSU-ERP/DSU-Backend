@@ -50,6 +50,7 @@ export const profileSchema = z
     certifications: z.string().max(3000).default(""),
     notifications: z.boolean().default(true),
     github: link,
+    leetcode: link,
     interests: z.array(z.string().trim().min(1).max(100)).max(20).default([]),
     skills: z.string().trim().max(2000).default(''),
     internshipPreference: text,

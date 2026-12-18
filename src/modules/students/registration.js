@@ -2,6 +2,7 @@ import { z } from "zod";
 import { withActor } from "../../integrations/supabase/db.js";
 import { httpError, databaseError } from "../../platform/http/errors.js";
 import { LOCKED_PROFILE_KEYS, keepLockedDetails, profileSchema } from "./profile.js";
+import { usnFacts } from "../../lib/usn.js";
 const academicSchema = z
   .object({
     enrollmentNo: z.string().trim().max(80).default(""),
@@ -71,8 +72,6 @@ export function registerRegistrationRoutes(api, { pool }) {
       if (
         input.complete &&
         (!input.consent ||
-          !input.details.interests.length ||
-          !input.details.dreamRoles.trim() ||
           (!identity.official &&
             (!input.academic.enrollmentNo ||
               !input.details.department ||
@@ -81,25 +80,34 @@ export function registerRegistrationRoutes(api, { pool }) {
         throw httpError(
           400,
           "INCOMPLETE_PROFILE",
-          "Complete your academic details, interests, career goals and confirmation.",
+          "Complete your academic details and confirm them.",
         );
       const details = { ...input.details };
-      // Personal aspirations stay editable; official academics are never written here.
+      // What the USN says (school, graduating batch, year of study, branch) is filled in, not typed.
+      const usn = usnFacts(identity.official?.enrollment_no || input.academic.enrollmentNo);
+      if (usn) {
+        if (usn.school) details.school = usn.school;
+        if (usn.specialization) details.specialization = usn.specialization;
+        details.graduationYear = usn.graduationYear;
+      }
+      // Personal links stay editable; official details are never written here.
+      // Name always, and phone when the record has one, come from the university record.
+      if (identity.official?.phone) details.phone = identity.official.phone;
       if (identity.official)
         Object.assign(details, {
           fullName: identity.official.full_name,
           department: identity.official.department_name || "",
           program: identity.official.course_name || "",
           semester: identity.official.current_semester || "",
-          graduationYear: identity.official.source_batch,
+          graduationYear: identity.official.source_batch || details.graduationYear,
         });
       const academic = identity.official
         ? {
             enrollmentNo: identity.official.enrollment_no,
-            yearOfStudy: input.academic.yearOfStudy,
+            yearOfStudy: usn?.yearOfStudy || input.academic.yearOfStudy,
             cgpa: identity.official.cgpa || "",
           }
-        : input.academic;
+        : { ...input.academic, yearOfStudy: usn?.yearOfStudy || input.academic.yearOfStudy };
       const { rows } = await client.query(
         `INSERT INTO student.registration_drafts(user_id,details,academic,step)
         SELECT $1,$2,$3,$4 WHERE $5=0 OR EXISTS(SELECT 1 FROM student.registration_drafts WHERE user_id=$1)
