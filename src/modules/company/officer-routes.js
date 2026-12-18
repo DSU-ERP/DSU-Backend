@@ -169,6 +169,11 @@ export function registerCompanyOfficerRoutes(api, { pool }) {
   api.post("/placement/registrations/:id/remove", { bodyLimit: 1000 }, async (req) => ({
     data: await call(req, "SELECT placement.remove_registration($1::uuid) AS result", [id(req)]),
   }));
+  // Any student in a drive's list, applied or not: they are taken off the drive.
+  api.post("/placement/drives/:id/students/:student/remove", { bodyLimit: 1000 }, async (req) => {
+    const student = z.string().uuid().parse(req.params.student);
+    return { data: await call(req, "SELECT placement.remove_student($1::uuid, $2::uuid) AS result", [id(req), student]) };
+  });
 
   // The text of an uploaded Excel sheet (.xlsx), so a shortlist can be read from it.
   api.post("/placement/sheets/read", { bodyLimit: 3_000_000 }, async (req) => {

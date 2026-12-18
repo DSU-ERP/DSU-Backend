@@ -99,4 +99,20 @@ test("round flow: order, completion, round 1 options, removal, Excel", { timeout
   assert.equal((await post(`/placement/registrations/${reg}/remove`, {})).statusCode, 200);
   assert.equal((await db.query("SELECT count(*)::int n FROM placement.registrations WHERE id=$1", [reg])).rows[0].n, 0);
   assert.equal((await told(1, "Removed from drive")).length, 1);
+  const listed = async (i) => (await db.query("SELECT count(*)::int n FROM placement.candidates($1) WHERE student_id=$2", [drive.id, students[i]])).rows[0].n;
+  const sees = async (i) => (await db.query("SELECT placement.student_sees_drive($1,$2) v", [drive.id, students[i]])).rows[0].v;
+  assert.deepEqual([await listed(1), await sees(1)], [0, false], "a removed applicant is off the drive");
+
+  // A student who never applied can be removed too: off the list, cannot see it, not told.
+  assert.equal(await listed(4), 1);
+  const notApplied = `/placement/drives/${drive.id}/students/${students[4]}/remove`;
+  assert.equal((await post(notApplied, {}, "other")).statusCode, 403);
+  const removed = await post(notApplied, {});
+  assert.equal(removed.statusCode, 200, removed.body);
+  assert.equal(removed.json().data.hadApplication, false);
+  assert.deepEqual([await listed(4), await sees(4)], [0, false]);
+  assert.equal((await told(4, "Removed from drive")).length, 0, "never engaged: not told");
+  // "Add student" brings them back.
+  await act("registration.add", { drive_id: drive.id, student_ids: [students[4]], override_interest: true });
+  assert.deepEqual([await listed(4), await sees(4)], [1, true]);
 });
