@@ -7,6 +7,7 @@
 import { plainText } from "../research/web-search.js";
 import { workerTransaction } from "../intelligence/sync.js";
 import { istDate, normalizeUrl } from "./generator.js";
+import { formatDateTime } from "../../lib/dates.js";
 
 const TIMEOUT_MS = 15000;
 // Recruiters checked for a job board per run (each check is a few requests).
@@ -188,7 +189,7 @@ export async function codeforcesContests({ request = fetch, now = new Date() } =
       opening({
         title: c.name, organizer: "Codeforces", category: "coding_contest", mode: "online", location: "Online",
         deadline: istDate(new Date(c.startTimeSeconds * 1000)),
-        summary: `Online programming contest on Codeforces, ${Math.round(c.durationSeconds / 360) / 10} hours long. Starts ${new Date(c.startTimeSeconds * 1000).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST; register before it starts.`,
+        summary: `Online programming contest on Codeforces, ${Math.round(c.durationSeconds / 360) / 10} hours long. Starts ${formatDateTime(c.startTimeSeconds * 1000)} IST; register before it starts.`,
         eligibility: "Open to everyone",
         url: `https://codeforces.com/contests/${c.id}`, source: "codeforces",
       }),
@@ -212,7 +213,7 @@ export async function clistContests({ env, request = fetch, now = new Date() }) 
       return opening({
         title: c.event, organizer: c.host, category: "coding_contest", mode: "online", location: "Online",
         deadline: Number.isNaN(startAt.getTime()) ? null : istDate(startAt),
-        summary: `Online contest on ${c.host}${Number.isNaN(startAt.getTime()) ? "" : `, starting ${startAt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST`}.`,
+        summary: `Online contest on ${c.host}${Number.isNaN(startAt.getTime()) ? "" : `, starting ${formatDateTime(startAt)} IST`}.`,
         url: c.href, source: "clist",
       });
     });

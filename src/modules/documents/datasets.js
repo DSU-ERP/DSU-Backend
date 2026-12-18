@@ -11,6 +11,8 @@
 // * package bands come from placement.package_category (Regular <=5, Dream 5-10,
 //   Super Dream 10-15, Mega >15 LPA).
 
+import { formatDate } from "../../lib/dates.js";
+
 // Same rules as the platform's placement overview: every active offer (offered or
 // accepted) counts, internships included; placement rate = eligible students placed /
 // placement-eligible students (the officer Home's headline figure).
@@ -227,7 +229,7 @@ export const DATASETS = {
 
   // ---- activity in a period (daily and weekly updates) ----
   period_kpis: {
-    title: (p) => `Activity ${p.from === p.to ? `on ${p.from}` : `from ${p.from} to ${p.to}`}`,
+    title: (p) => `Activity ${p.from === p.to ? `on ${formatDate(p.from)}` : `from ${formatDate(p.from)} to ${formatDate(p.to)}`}`,
     params: ["from", "to"],
     kind: "kpis",
     sql: `

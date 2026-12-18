@@ -119,7 +119,8 @@ export function inferColumns(fields, rows) {
     const key = f.name;
     const values = rows.map((r) => r[key]).filter((v) => v !== null && v !== undefined && v !== "");
     const numeric = values.length > 0 && values.every((v) => typeof v !== "boolean" && !Number.isNaN(Number(v)) && !/^\d{4}-\d{2}-\d{2}/.test(String(v)));
-    const type = !numeric ? "text"
+    const dates = values.length > 0 && values.every((v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v)));
+    const type = dates ? "date" : !numeric ? "text"
       : /(pct|percent|percentage|rate|share)$/i.test(key) ? "pct"
       : /(lpa|ctc|package|salary)/i.test(key) ? "lpa"
       : values.every((v) => Number.isInteger(Number(v))) ? "int" : "num";

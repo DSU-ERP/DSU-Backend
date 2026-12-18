@@ -8,6 +8,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { parse } from "csv-parse/sync";
+import { formatDate } from "../../lib/dates.js";
 
 export const LOCK_KEY = "erp.sheet-import";
 const NIL_ACTOR = "00000000-0000-0000-0000-000000000000";
@@ -292,7 +293,7 @@ export async function importPlacementSheets(client, payload, { apply = false, sh
           const { rows } = await q(
             `INSERT INTO placement.drives(company_id,title,description,package_lpa,academic_year,batch,min_cgpa,max_backlogs,rounds,status,published,employment_type,stipend_monthly)
              VALUES($1,$2,$3,$4,$5,$6,0,100,ARRAY['Recorded offer'],'completed',false,$7,$8) RETURNING id`,
-            [company.ids[0], title, `Recorded from the placement cell's ${b} ${kind === "placed" ? "Placed Details" : "Internship offer"} sheet (imported ${today}).`,
+            [company.ids[0], title, `Recorded from the placement cell's ${b} ${kind === "placed" ? "Placed Details" : "Internship offer"} sheet (imported ${formatDate(today)}).`,
               kind === "placed" ? x0.ctc : 0, season(b), b, kind === "placed" ? (stipends.length ? "internship-ppo" : "full-time") : "internship", stipend],
           );
           driveId = rows[0].id;

@@ -2,6 +2,8 @@
 // in India time. A week runs Monday to Sunday; an academic year (the
 // acquisition cohort) runs 1 June to 31 May and is named by its start year.
 
+import { formatDate } from "../../lib/dates.js";
+
 const DAY_MS = 86400000;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -39,7 +41,7 @@ export const cohortLabel = (year) => `${year}-${String((year + 1) % 100).padStar
 export function period(kind, day) {
   if (kind === "week") {
     const from = weekStart(day);
-    return { kind, from, to: addDays(from, 6), label: `Week of ${from}`, previous: { from: addDays(from, -7), to: addDays(from, -1) } };
+    return { kind, from, to: addDays(from, 6), label: `Week of ${formatDate(from)}`, previous: { from: addDays(from, -7), to: addDays(from, -1) } };
   }
   if (kind === "month") {
     const [y, m] = day.split("-").map(Number);

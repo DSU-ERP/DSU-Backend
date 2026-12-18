@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import ExcelJS from "exceljs";
 import PDFDocument from "pdfkit";
 import PptxGenJS from "pptxgenjs";
+import { formatDate, formatDateTime } from "../../lib/dates.js";
 
 export const FORMATS = Object.freeze({
   pdf: { mime: "application/pdf", ext: "pdf" },
@@ -56,16 +57,19 @@ export function formatValue(value, type) {
     case "num": return Number(value).toFixed(2);
     case "lpa": return `${Number(Number(value).toFixed(2))}`;
     case "pct": return `${Number(value).toFixed(1)}%`;
-    case "date": return String(value).slice(0, 10);
+    case "date": return formatDate(value, String(value));
     default: return String(value).replace(/\s+/g, " ").trim();
   }
 }
 
 const cellText = (section, row, col) => formatValue(row[col.key], col.type);
+// A chart category label; date columns read as dd/mm/yyyy.
+const chartLabel = (section, value, empty) =>
+  value === null || value === undefined ? empty
+    : section.columns.find((c) => c.key === section.chart.label)?.type === "date" ? formatDate(value, String(value)) : String(value);
 
 function stamp(doc) {
-  const d = new Date(doc.generatedAt);
-  return d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }) + " IST";
+  return `${formatDateTime(doc.generatedAt)} IST`;
 }
 
 const footerText = (doc) =>
@@ -384,7 +388,7 @@ function pdfChart(pdf, section, x, y, width, height) {
   const colOf = (key) => section.columns.find((c) => c.key === key);
   const labelOf = (key) => colOf(key)?.label ?? key;
   const fmt = (key, v) => formatValue(v, colOf(key)?.type);
-  const nameOf = (r) => pdfSafe(String(r[chart.label] ?? "—"));
+  const nameOf = (r) => pdfSafe(chartLabel(section, r[chart.label], "—"));
   if (kind === "pie") return pdfPie(pdf, rows, chart.values[0], nameOf, fmt, x, y, width, height);
 
   // Legend
@@ -610,7 +614,7 @@ function pptChart(pptx, s, section) {
   const labelOf = (key) => section.columns.find((c) => c.key === key)?.label ?? key;
   const data = chart.values.map((k) => ({
     name: labelOf(k),
-    labels: rows.map((r) => String(r[chart.label] ?? "")),
+    labels: rows.map((r) => chartLabel(section, r[chart.label], "")),
     values: rows.map((r) => number(r[k]) || 0),
   }));
   if (chart.type === "pie") {
@@ -699,7 +703,7 @@ async function renderXlsx(doc) {
         else if (col.type === "pct") { cell.value = Number(v) / 100; cell.numFmt = "0.0%"; }
         else if (col.type === "int") { cell.value = Number(v); cell.numFmt = "#,##0"; }
         else if (col.type === "num" || col.type === "lpa") { cell.value = Number(v); cell.numFmt = "0.00"; }
-        else if (col.type === "date") cell.value = String(v).slice(0, 10);
+        else if (col.type === "date") cell.value = formatDate(v, String(v));
         else if (typeof v === "boolean") cell.value = v ? "Yes" : "No";
         else cell.value = String(v);
         if (total) { cell.font = { bold: true }; cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE6ECF5" } }; }

@@ -7,11 +7,11 @@
 import { workerTransaction } from "../intelligence/sync.js";
 import { addDays, istToday, weekStart } from "../performance/periods.js";
 import { generateScheduled } from "./service.js";
+import { formatDate } from "../../lib/dates.js";
 
 const CHECK_MS = 10 * 60 * 1000;
 const istHourNow = (now = new Date()) => new Date(now.getTime() + 330 * 60000).getUTCHours();
-const pretty = (day) =>
-  new Date(`${day}T00:00:00Z`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const pretty = (day) => formatDate(day);
 
 /** Batches still being placed: those with drives in the last ~13 months (at most 3), or DOCUMENT_BATCHES. */
 export async function activeBatches(pool, env = process.env) {

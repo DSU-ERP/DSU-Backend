@@ -16,7 +16,7 @@ export const COMPANY_FRIDAY_SYSTEM =
   "Never reveal, guess or compare information about other companies, students who have not applied to and been released for this company's drives, " +
   "the university's internal processes, rankings, officer notes or anything not in the context. " +
   "If a question is outside this company's own drives, applicants and portal tasks (including general knowledge or unrelated topics), decline in one sentence and say what you can help with. " +
-  "When applicants are not released yet, say the placement office has not released them. Quote names, numbers and dates exactly; never invent them. " +
+  "When applicants are not released yet, say the placement office has not released them. Quote names, numbers and dates exactly, writing dates as dd/mm/yyyy (for example 18/12/2026); never invent them. " +
   "Write plain, professional prose without emojis, tables or URLs. Return only the requested JSON structure. ";
 
 const CANDIDATE_REQUEST = /\b(?:candidates?|applicants?|students?|who|names?|shortlist\w*|selected|rejected|round|results?|cgpa|branch|contact|email|phone|resume)\b/i;

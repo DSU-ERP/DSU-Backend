@@ -6,6 +6,7 @@ import { z } from "zod";
 import { hashToken, sqlCall } from "./routes.js";
 import { withActor } from "../../integrations/supabase/db.js";
 import { databaseError, httpError } from "../../platform/http/errors.js";
+import { sheetText } from "./sheet-text.js";
 
 const year = z.string().regex(/^20\d{2}$/);
 const limit = (max) => z.union([z.number().min(0).max(max), z.literal(""), z.null()]);
@@ -100,6 +101,9 @@ export function registerCompanyOfficerRoutes(api, { pool }) {
           meeting_link: z.string().trim().max(500).default(""),
           instructions: z.string().trim().max(2000).default(""),
           revision: z.number().int().min(1).optional(),
+          // Round 1 only: register everyone marked interested; tell eligible students who have not applied.
+          register_interested: z.boolean().optional(),
+          notify_unapplied: z.boolean().optional(),
         }).strict(),
       ])
       .parse(req.body);
@@ -113,18 +117,24 @@ export function registerCompanyOfficerRoutes(api, { pool }) {
     const round = z.coerce.number().int().min(1).max(20).parse(req.params.round);
     const body = z
       .object({
-        usns: z.array(z.string().trim().min(1).max(40)).min(1).max(5000),
+        usns: z.array(z.string().trim().min(1).max(40)).max(5000),
         rest: z.enum(["fail", "absent", "keep"]).default("keep"),
         apply: z.boolean().default(false),
+        // Completing the round: everyone else awaiting it is not selected, and the round is marked complete.
+        complete: z.boolean().default(false),
+        // How the students not selected hear about it (default: the drive's own setting).
+        notify_via: z.enum(["app", "email", "both"]).optional(),
       })
       .strict()
       .parse(req.body);
+    if (body.complete) body.rest = "fail";
+    if (!body.usns.length && !body.complete) throw httpError(400, "NO_USNS", "Add at least one USN.");
     const driveId = id(req);
     return withActor(pool, req.actor.id, async (client) => {
       try {
         const match = (await client.query("SELECT placement.shortlist_match($1::uuid,$2,$3::text[]) AS m", [driveId, round, body.usns])).rows[0].m;
         if (!body.apply) return { data: { ...match, applied: false } };
-        if (!match.pass.length) throw httpError(409, "NOTHING_TO_APPLY", "None of these USNs is awaiting this round.");
+        if (!match.pass.length && !body.complete) throw httpError(409, "NOTHING_TO_APPLY", "None of these USNs is awaiting this round.");
         const record = async (rows, result) => {
           for (let i = 0; i < rows.length; i += 500)
             await client.query("SELECT public.dsu_placement_mutate('round.record',$1::jsonb,$2::uuid)", [
@@ -133,13 +143,39 @@ export function registerCompanyOfficerRoutes(api, { pool }) {
             ]);
         };
         await record(match.pass, "pass");
-        if (body.rest !== "keep") await record(match.rest, body.rest);
-        return { data: { ...match, applied: true, recorded: { pass: match.pass.length, [body.rest]: body.rest === "keep" ? 0 : match.rest.length } } };
+        if (body.rest !== "keep" && match.rest.length) {
+          if (body.notify_via) await client.query("SELECT set_config('placement.notify_via_override',$1,true)", [body.notify_via]);
+          await record(match.rest, body.rest);
+          await client.query("SELECT set_config('placement.notify_via_override','',true)");
+        }
+        if (body.complete) await client.query("SELECT placement.complete_round($1::uuid,$2)", [driveId, round]);
+        return {
+          data: { ...match, applied: true, completed: body.complete, recorded: { pass: match.pass.length, [body.rest]: body.rest === "keep" ? 0 : match.rest.length } },
+        };
       } catch (error) {
-        if (error.code === "NOTHING_TO_APPLY") throw error;
+        if (error.code === "NOTHING_TO_APPLY" || error.code === "NO_USNS") throw error;
         throw databaseError(error);
       }
     });
+  });
+
+  // Marks a round complete when every student who reached it already has a result.
+  api.post("/placement/drives/:id/rounds/:round/complete", { bodyLimit: 1000 }, async (req) => {
+    const round = z.coerce.number().int().min(1).max(20).parse(req.params.round);
+    return { data: await call(req, "SELECT placement.complete_round($1::uuid,$2) AS result", [id(req), round]) };
+  });
+
+  // Removes a student from a drive (the poster or the Chief): erases the application.
+  api.post("/placement/registrations/:id/remove", { bodyLimit: 1000 }, async (req) => ({
+    data: await call(req, "SELECT placement.remove_registration($1::uuid) AS result", [id(req)]),
+  }));
+
+  // The text of an uploaded Excel sheet (.xlsx), so a shortlist can be read from it.
+  api.post("/placement/sheets/read", { bodyLimit: 3_000_000 }, async (req) => {
+    const { data } = z.object({ name: z.string().max(200), data: z.string().max(2_800_000) }).strict().parse(req.body);
+    const officer = await withActor(pool, req.actor.id, async (client) => (await client.query("SELECT placement.officer_access() AS access")).rows[0]?.access);
+    if (!officer) throw httpError(403, "OFFICER_ONLY", "This is available to placement officers only.");
+    return { data: { text: await sheetText(Buffer.from(data, "base64")) } };
   });
 
   api.get("/placement/companies/:id/access", async (req) => ({

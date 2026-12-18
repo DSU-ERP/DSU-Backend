@@ -1,0 +1,102 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import ExcelJS from "exceljs";
+import { buildApp } from "../src/app.js";
+import { testDatabase } from "./helpers/database.js";
+import { completeOnboarding } from "./helpers/onboarding.js";
+
+// Rounds run in order: published drives only, round N+1 after round N is
+// completed; round 1 can register the interested and tell the rest; completing
+// a round marks everyone not on the pass list as not selected; posters and the
+// Chief can remove a student; Excel shortlists are read. Synthetic data only.
+test("round flow: order, completion, round 1 options, removal, Excel", { timeout: 300000 }, async (t) => {
+  const { db, pool } = await testDatabase();
+  const officer = randomUUID(), other = randomUUID();
+  const users = Array.from({ length: 5 }, () => randomUUID());
+  const students = Array.from({ length: 5 }, () => randomUUID());
+  for (const [id, mail] of [[officer, "o@x.invalid"], [other, "p@x.invalid"]]) {
+    await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,now())", [id, mail]);
+    await db.query("INSERT INTO placement.officers(user_id,access) VALUES($1,'standard')", [id]);
+  }
+  for (const [i, id] of students.entries()) {
+    await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,now())", [users[i], `rf${i}@x.invalid`]);
+    await db.query("INSERT INTO erp.students(id,enrollment_no,full_name,source_batch,source_hash,department_short_name) VALUES($1,$2,$2,'2027','h','CSE')", [id, `RF-${i}`]);
+    await db.query("INSERT INTO erp.academics(student_id,cgpa,current_backlog,attendance) VALUES($1,8.5,0,90)", [id]);
+    await db.query("INSERT INTO erp.contacts(student_id,details) VALUES($1,$2::jsonb)", [id, JSON.stringify({ email: `rf${i}@dsu.example.in` })]);
+    await db.query("INSERT INTO erp.memberships(user_id,role,student_id) VALUES($1,'student',$2)", [users[i], id]);
+    await completeOnboarding(db, id);
+  }
+  const app = await buildApp({ pool, logger: false, env: { SERVICE_TOKEN: "x".repeat(32), RATE_LIMIT_USER_MAX: 1000 },
+    verify: async (token) => ({ id: token === "other" ? other : officer }) });
+  t.after(async () => { await app.close(); });
+  const post = (url, payload, who = "officer") => app.inject({ method: "POST", url: "/api/v1" + url, headers: { authorization: "Bearer " + who }, payload });
+  const act = async (action, payload, expected = 200) => {
+    const r = await post("/placement/actions/" + action, { payload, requestId: randomUUID() });
+    assert.equal(r.statusCode, expected, `${action}: ${r.body}`);
+    return r.json().data;
+  };
+  const day = (n) => new Date(Date.now() + n * 864e5 + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const slot = (n, extra = {}) => ({ starts_at: `${day(n)}T10:00`, ends_at: `${day(n)}T12:00`, mode: "on-campus", venue: "Block A", ...extra });
+  const told = async (i, prefix) => (await db.query("SELECT title,body FROM student.notifications WHERE user_id=$1 AND title LIKE $2||'%'", [users[i], prefix])).rows;
+  const mailed = async (i, prefix) => (await db.query("SELECT count(*)::int n FROM placement.update_mail WHERE student_id=$1 AND subject LIKE $2||'%'", [students[i], prefix])).rows[0].n;
+
+  const drive = await act("drive.save", { company_name: "Orbit", title: "Engineer", package_lpa: 8, academic_year: "2026-27", batch: "2027",
+    min_cgpa: 6, max_backlogs: 0, rounds: ["Aptitude", "Interview"], status: "upcoming", drive_date: day(10), registration_deadline: day(5), published: false });
+
+  // A draft cannot have rounds scheduled.
+  assert.equal((await post(`/placement/drives/${drive.id}/rounds/1`, slot(6))).statusCode, 409);
+  const fresh = (await db.query("SELECT revision FROM placement.drives WHERE id=$1", [drive.id])).rows[0];
+  await act("drive.save", { ...drive, revision: fresh.revision, rounds: ["Aptitude", "Interview"], published: true });
+
+  // Students 0-2 registered (0,1 by the officer; 2 marked interested), 3 and 4 have not applied.
+  await act("registration.add", { drive_id: drive.id, student_ids: [students[0], students[1]], override_interest: true });
+  await act("interest.record", { drive_id: drive.id, student_ids: [students[2]], state: "interested" });
+
+  // Round 2 cannot be scheduled before round 1 is complete.
+  const early = await post(`/placement/drives/${drive.id}/rounds/2`, slot(8));
+  assert.equal(early.statusCode, 409);
+  assert.match(early.json().error.message, /Complete Aptitude/);
+
+  // Round 1: register the interested and tell the eligible who have not applied.
+  const r1 = await post(`/placement/drives/${drive.id}/rounds/1`, slot(6, { register_interested: true, notify_unapplied: true }));
+  assert.equal(r1.statusCode, 200, r1.body);
+  assert.equal(r1.json().data.notified, 3, "students 0-2 await round 1");
+  assert.equal(r1.json().data.told_unapplied, 2);
+  assert.equal((await db.query("SELECT count(*)::int n FROM placement.registrations WHERE drive_id=$1", [drive.id])).rows[0].n, 3);
+  const [eligible] = await told(3, "You are eligible");
+  assert.match(eligible.body, new RegExp(`${day(10).split("-").reverse().join("/")}`), "drive date in dd/mm/yyyy");
+  assert.match(eligible.body, /Aptitude is on \d{2}\/\d{2}\/\d{4}, /);
+  assert.equal((await told(0, "Round scheduled")).length, 1);
+  assert.match((await told(0, "Round scheduled"))[0].body, /^\d{2}\/\d{2}\/\d{4}, /);
+
+  // Plan shows the state of each round.
+  const plan = (await app.inject({ url: `/api/v1/placement/drives/${drive.id}/rounds`, headers: { authorization: "Bearer officer" } })).json().data;
+  assert.deepEqual(plan.map((r) => [r.completed, r.previousComplete]), [[false, true], [false, false]]);
+
+  // Excel shortlist: student 0 passed.
+  const wb = new ExcelJS.Workbook();
+  wb.addWorksheet("Shortlist").addRows([["USN", "Name"], ["RF-0", "x"]]);
+  const sheet = await post("/placement/sheets/read", { name: "list.xlsx", data: Buffer.from(await wb.xlsx.writeBuffer()).toString("base64") });
+  assert.equal(sheet.statusCode, 200, sheet.body);
+  assert.match(sheet.json().data.text, /RF-0/);
+  assert.equal((await post("/placement/sheets/read", { name: "x.xlsx", data: Buffer.from("not a zip").toString("base64") })).statusCode, 400);
+
+  // Complete round 1: 0 passes; 1 and 2 are not selected and hear by dashboard only.
+  const done = await post(`/placement/drives/${drive.id}/rounds/1/shortlist`, { usns: ["RF-0"], apply: true, complete: true, notify_via: "app" });
+  assert.equal(done.statusCode, 200, done.body);
+  assert.deepEqual([(await told(1, "Not shortlisted")).length, await mailed(1, "Not shortlisted")], [1, 0]);
+  assert.deepEqual([(await told(0, "Shortlisted for Interview")).length, await mailed(0, "Shortlisted for Interview")], [1, 1], "the pass notice follows the drive (both)");
+  assert.equal((await db.query("SELECT count(*)::int n FROM placement.round_completions WHERE drive_id=$1 AND round_number=1", [drive.id])).rows[0].n, 1);
+  // Now round 2 can be scheduled.
+  assert.equal((await post(`/placement/drives/${drive.id}/rounds/2`, slot(8))).statusCode, 200);
+  // Round 2 cannot be completed while student 0 has no result.
+  assert.equal((await post(`/placement/drives/${drive.id}/rounds/2/complete`, {})).statusCode, 409);
+
+  // Removal: another officer cannot; the poster can, and the student is told.
+  const reg = (await db.query("SELECT id FROM placement.registrations WHERE drive_id=$1 AND student_id=$2", [drive.id, students[1]])).rows[0].id;
+  assert.equal((await post(`/placement/registrations/${reg}/remove`, {}, "other")).statusCode, 403);
+  assert.equal((await post(`/placement/registrations/${reg}/remove`, {})).statusCode, 200);
+  assert.equal((await db.query("SELECT count(*)::int n FROM placement.registrations WHERE id=$1", [reg])).rows[0].n, 0);
+  assert.equal((await told(1, "Removed from drive")).length, 1);
+});

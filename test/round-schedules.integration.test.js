@@ -70,6 +70,10 @@ test("round schedules reach the students awaiting the round and follow them", { 
   assert.equal((await calendar(0))[0].location, "Hall B");
   assert.equal((await schedule(1, { starts_at: `${day}T14:00`, ends_at: `${day}T15:00`, mode: "on-campus", venue: "Hall B", revision: 1 })).statusCode, 409, "stale revision");
 
+  // Round 2 can be scheduled only once round 1 is complete (the complete flow is in round-flow.integration.test.js);
+  // here round 1 is marked complete directly so round 2 can be scheduled while one student still awaits round 1.
+  assert.equal((await schedule(2, { starts_at: `${day}T16:00`, ends_at: `${day}T17:00`, mode: "online", meeting_link: "https://meet.example.invalid/abc" })).statusCode, 409);
+  await db.query("INSERT INTO placement.round_completions(drive_id,round_number,completed_by) VALUES($1,1,$2)", [drive, officer]);
   // Round 2 (online) is scheduled before results; clearing round 1 brings it to the student at once.
   const second = await schedule(2, { starts_at: `${day}T16:00`, ends_at: `${day}T17:00`, mode: "online", meeting_link: "https://meet.example.invalid/abc" });
   assert.equal(second.json().data.notified, 0, "nobody awaits round 2 yet");

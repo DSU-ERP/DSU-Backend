@@ -148,7 +148,7 @@ const SCHEMA = {
           mode: { type: "string", enum: MODES },
           deadline: { ...nullable(30), description: "Application or registration deadline as YYYY-MM-DD, or null when the text does not say." },
           eligibility: nullable(200),
-          summary: { type: "string", maxLength: 400 },
+          summary: { type: "string", maxLength: 400, description: "Plain summary; write any date as dd/mm/yyyy." },
           url: { ...nullable(500), description: "The application or details link exactly as it appears in the text, or null." },
         },
       },
