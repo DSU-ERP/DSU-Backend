@@ -1,7 +1,7 @@
-# DSU ERP monitoring: VictoriaMetrics (metrics store) + Grafana (dashboards,
-# alerts) + exporters. Separate compose project so app deploys never restart it.
+# DSU ERP monitoring: VictoriaMetrics (metrics store) + exporters, read by the
+# admin Metrics page (/admin/metrics). Separate project so app deploys never restart it.
 # Lives in /srv/dsu/monitoring:  docker compose up -d
-# Nothing here publishes a port; Grafana is reached through Caddy only.
+# Nothing here publishes a port.
 
 name: dsu-monitoring
 
@@ -28,28 +28,6 @@ services:
       - vm_data:/storage
       - ./scrape.yml:/etc/vm/scrape.yml:ro
     mem_limit: 256m
-
-  grafana:
-    <<: *defaults
-    image: grafana/grafana:${GRAFANA_TAG:-13.3.2}
-    env_file: [/srv/dsu/app/env/monitoring.env]
-    environment:
-      GF_SERVER_ROOT_URL: https://${MONITOR_DOMAIN}
-      GF_USERS_ALLOW_SIGN_UP: "false"
-      GF_AUTH_ANONYMOUS_ENABLED: "false"
-      GF_SECURITY_COOKIE_SECURE: "true"
-      GF_SECURITY_DISABLE_GRAVATAR: "true"
-      GF_ANALYTICS_REPORTING_ENABLED: "false"
-      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
-      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
-      GF_NEWS_NEWS_FEED_ENABLED: "false"
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/dsu-overview.json
-    volumes:
-      - grafana_data:/var/lib/grafana
-      - ./grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./grafana/dashboards:/etc/grafana/dashboards:ro
-    depends_on: [victoriametrics]
-    mem_limit: 384m
 
   # Host metrics need the host's own network view, so this one runs on the
   # host network, listening only on the private Docker gateway address.
@@ -111,4 +89,3 @@ networks:
 
 volumes:
   vm_data:
-  grafana_data:

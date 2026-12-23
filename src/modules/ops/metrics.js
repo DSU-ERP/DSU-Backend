@@ -159,12 +159,12 @@ const num = (v) => {
 export function sitesPattern(apiUrl) {
   try {
     const host = new URL(apiUrl).hostname.replace(/^api[.]/, "");
-    if (/^[a-z0-9.-]+$/i.test(host) && host.includes(".")) return `(erp|api|monitor)[.]${host.replace(/[.]/g, "[.]")}`;
+    if (/^[a-z0-9.-]+$/i.test(host) && host.includes(".")) return `(erp|api)[.]${host.replace(/[.]/g, "[.]")}`;
   } catch {}
-  return "(erp|api|monitor)[.][^:]+";
+  return "(erp|api)[.][^:]+";
 }
 
-export function createMetricsReader({ url, sites = "(erp|api|monitor)[.][^:]+", fetch: fetchImpl = fetch, now = () => Date.now(), timeoutMs = 8000 } = {}) {
+export function createMetricsReader({ url, sites = "(erp|api)[.][^:]+", fetch: fetchImpl = fetch, now = () => Date.now(), timeoutMs = 8000 } = {}) {
   const base = String(url || "").replace(/\/+$/, "");
   const fill = (query) => query.replace("__SITES__", sites);
   const cache = new Map();

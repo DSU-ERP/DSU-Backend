@@ -122,7 +122,7 @@ const server = new SMTPServer({
 server.on("error", (e) => log("smtp_error", { message: String(e?.message || "").slice(0, 160) }));
 server.listen(Number(env.PORT || 2525), "0.0.0.0", () => log("listening", { providers: providers.map((p) => `${p.name}(${p.limit}/day)`) }));
 
-// Prometheus metrics for Grafana (private network only).
+// Prometheus metrics for the admin Metrics page (private network only).
 http.createServer(async (req, res) => {
   if (req.url === "/health") return res.end("ok");
   if (req.url !== "/metrics" || !privateAddress(req.socket.remoteAddress)) { res.statusCode = 404; return res.end(); }

@@ -422,27 +422,18 @@ The SSH key used by GitHub is a **separate deploy-only key**, not your personal 
 | Piece | Job | RAM |
 |---|---|---|
 | VictoriaMetrics v1.156.0 | Stores metrics for 90 days (Prometheus-compatible, uses less RAM than Prometheus) | ~115 MB |
-| Grafana 13.3.2 | Dashboards and alerts at `https://monitor.<domain>`, behind a login | ~250 MB (limit 384 MB) |
 | node-exporter, postgres-exporter, pgbouncer-exporter, cAdvisor | Server, database, pooler and per-container stats | ~50 MB total |
 | Caddy `metrics` | Requests, status codes and latency per site (private port 2020) | 0 |
 | API `/metrics` (`src/platform/http/metrics.js`, `prom-client`) | Latency and errors per route pattern, rate-limit hits, DB pool, event-loop delay | ~5 MB |
 
 - **Files:**
-  - `deploy/monitoring/`: compose file, `scrape.yml`, and Grafana provisioning
-  - `grafana/build-dashboards.py`: generates the DSU dashboard and the 11 alert rules, and fetches the "Node Exporter Full" dashboard
+  - `deploy/monitoring/`: compose file, and `scrape.yml`. Grafana was removed on 2026-12-23; charts are on `/admin/metrics`
 - **Security:**
   - `/metrics` answers only direct private-network requests (Caddy also returns 404 for it), and route labels are patterns, never URLs or user IDs.
   - No monitoring port is published.
   - The `monitor` DB role is read-only statistics (`pg_monitor`).
-  - Grafana's admin password is in `secrets/monitoring.env`.
-- **Alert rules:**
-  - Server: CPU above 85%, RAM above 90%, disk above 80%, swap above 512 MB
-  - API: errors above 2%, p95 above 1 s
-  - Database: Postgres down, more than 80 connections, PgBouncer queueing
-  - A service is unreachable, or a container is missing
-- **Alert drill:** stopping `api-2` made two alerts pending after 1 minute and firing after 3. The site stayed up through `api-1`, and the alerts cleared after the restart.
 - **Still to do:**
-  - **Alert delivery isn't connected yet**, so alerts only show in Grafana. Add Telegram or email later.
+  - There are no automatic alerts. `/admin/metrics` colours figures past their limits; add email alerts later if wanted.
   - Add an **external** uptime check (UptimeRobot or Better Stack, free), because the server can't report its own outage.
 
 ## Phase 9: Day-to-day operations

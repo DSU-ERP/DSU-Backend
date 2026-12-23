@@ -232,14 +232,8 @@ MAIL_FROM=$SMTP_ADMIN_EMAIL
 REDIS_URL=redis://valkey:6379
 EOF
 
-# Monitoring (deploy/monitoring): Grafana admin login + read-only DB stats.
-if [ ! -s "$S/monitoring.env" ]; then
-  printf 'GRAFANA_ADMIN_PASSWORD=%s\n' "$(openssl rand -base64 32 | tr -d '/+=' | cut -c1-24)" > "$S/monitoring.env"
-fi
-. "$S/monitoring.env"
+# Monitoring (deploy/monitoring): read-only DB stats.
 write monitoring <<EOF
-GF_SECURITY_ADMIN_USER=admin
-GF_SECURITY_ADMIN_PASSWORD=$GRAFANA_ADMIN_PASSWORD
 DATA_SOURCE_NAME=postgresql://monitor:$MONITOR_PASSWORD@$DB_HOST:5432/dsu?sslmode=disable
 PGBOUNCER_EXPORTER_CONNECTION_STRING=postgres://monitor:$MONITOR_PASSWORD@$DB_HOST:6432/pgbouncer?sslmode=disable
 EOF

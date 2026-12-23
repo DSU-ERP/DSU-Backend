@@ -1,7 +1,7 @@
 import client from "prom-client";
 import { isPrivateDatabaseHost } from "../database/private-host.js";
 
-// Prometheus metrics for the VPS monitoring stack (VictoriaMetrics + Grafana).
+// Prometheus metrics for the VPS monitoring stack (VictoriaMetrics, shown on /admin/metrics).
 // Labels are bounded: route PATTERNS (e.g. /api/v1/placement/:resource), never
 // raw URLs, user ids or query strings.
 export function createMetrics({ pool, presence } = {}) {

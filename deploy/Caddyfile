@@ -75,9 +75,3 @@ http://:2020 {
 		}
 	}
 }
-
-# Grafana dashboards (has its own login).
-{$MONITOR_DOMAIN} {
-	import common
-	reverse_proxy grafana:3000
-}
