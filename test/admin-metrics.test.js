@@ -60,3 +60,17 @@ test("the sites chart covers only the ERP's own hostnames", () => {
   assert.equal(sitesPattern("https://api.erp.dsu.edu.in"), "(erp|api)[.]erp[.]dsu[.]edu[.]in");
   assert.equal(sitesPattern(undefined), "(erp|api)[.][^:]+");
 });
+
+test("the headline numbers cover who is online, emails sent and remaining, and bandwidth", () => {
+  const by = (key) => STATS.find((s) => s.key === key);
+  assert.deepEqual([...new Set(STATS.map((s) => s.group))], ["Online now", "Email", "Bandwidth used", "Server and services"]);
+  assert.equal(new Set(STATS.map((s) => s.key)).size, STATS.length);
+  assert.match(by("online_students").query, /role="student"/);
+  assert.match(by("online_officers").query, /role="officer"/);
+  assert.match(by("mail_sent").query, /dsu_mail_sent_today/);
+  assert.match(by("mail_left").query, /dsu_mail_daily_limit - dsu_mail_sent_today, 0\) \* \(1 - dsu_mail_exhausted\)/);
+  for (const key of ["net_day", "net_month", "net_out", "net_in"]) {
+    assert.equal(by(key).unit, "bytes");
+    assert.match(by(key).query, /device!~"lo\|veth/, "traffic inside the server is not counted");
+  }
+});

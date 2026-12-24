@@ -15,24 +15,38 @@ const ERR = `(100 * sum(rate(${API}_count{status=~"5..",${SELF}}[5m])) / clamp_m
 const P95 = `histogram_quantile(0.95, sum by (le) (rate(${API}_bucket{${SELF}}[5m])))`;
 const NET = 'device!~"lo|veth.*|br-.*|docker.*"';
 
-/** Headline numbers. warn/bad: thresholds where higher is worse (lowerIsBad flips it). */
 const ONLINE = (role) => `max(dsu_online_users{role="${role}"}) or vector(0)`;
+// Bytes through the public network card (this server's internal traffic is left out).
+const MOVED = (way, span) => `sum(increase(node_network_${way}_bytes_total{${NET}}[${span}]))`;
+
+/**
+ * Headline numbers, shown in groups. warn/bad: thresholds where higher is worse.
+ * Email counts come from the mail relay, whose day starts at midnight IST.
+ */
 export const STATS = [
-  { key: "online_students", label: "Students online now", unit: "count", query: ONLINE("student") },
-  { key: "online_officers", label: "Officers online now", unit: "count", query: ONLINE("officer") },
-  { key: "online_peak", label: "Peak students online (24 h)", unit: "count", query: `max_over_time((${ONLINE("student")})[24h:1m])` },
-  { key: "cpu", label: "Server CPU", unit: "percent", query: CPU, warn: 70, bad: 85 },
-  { key: "ram", label: "Server RAM", unit: "percent", query: MEM, warn: 80, bad: 90 },
-  { key: "disk", label: "Disk used", unit: "percent", query: DISK, warn: 70, bad: 80 },
-  { key: "swap", label: "Swap used", unit: "bytes", query: "node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes", warn: 268435456, bad: 1073741824 },
-  { key: "rps", label: "API requests / s", unit: "rate", query: `sum(rate(${API}_count{${SELF}}[2m]))` },
-  { key: "errors", label: "API errors (5xx)", unit: "percent", query: ERR, warn: 1, bad: 2 },
-  { key: "p95", label: "API p95 latency", unit: "seconds", query: P95, warn: 0.5, bad: 1 },
-  { key: "db", label: "DB connections", unit: "count", query: `sum(pg_stat_activity_count{${DB}})`, warn: 60, bad: 80 },
-  { key: "waiting", label: "DB queue (PgBouncer)", unit: "count", query: "sum(pgbouncer_pools_client_waiting_connections)", warn: 5, bad: 20 },
-  { key: "pg", label: "Postgres", unit: "updown", query: "min(pg_up)" },
-  { key: "containers", label: "Containers running", unit: "count", query: `count(container_last_seen{${SVC}!=""})` },
-  { key: "mail", label: "Email limit used today", unit: "percent", query: "100 * sum(dsu_mail_sent_today) / clamp_min(sum(dsu_mail_daily_limit), 1)", warn: 75, bad: 90 },
+  { group: "Online now", key: "online_students", label: "Students online", unit: "count", note: "Active in the last 5 minutes", query: ONLINE("student") },
+  { group: "Online now", key: "online_officers", label: "Placement officers online", unit: "count", note: "Active in the last 5 minutes", query: ONLINE("officer") },
+  { group: "Online now", key: "online_peak", label: "Most students online at once", unit: "count", note: "Last 24 hours", query: `max_over_time((${ONLINE("student")})[24h:1m])` },
+  { group: "Email", key: "mail_sent", label: "Emails sent today", unit: "count", note: "Since midnight", query: "sum(dsu_mail_sent_today)" },
+  // A provider that reported its quota as used up has nothing left today, whatever its count says.
+  { group: "Email", key: "mail_left", label: "Emails remaining today", unit: "count", note: "Resets at midnight", query: "sum(clamp_min(dsu_mail_daily_limit - dsu_mail_sent_today, 0) * (1 - dsu_mail_exhausted))" },
+  { group: "Email", key: "mail", label: "Email limit used today", unit: "percent", query: "100 * sum(dsu_mail_sent_today) / clamp_min(sum(dsu_mail_daily_limit), 1)", warn: 75, bad: 90 },
+  { group: "Email", key: "mail_month", label: "Total emails sent", unit: "count", note: "Last 30 days", query: "sum(increase(dsu_mail_sent_today[30d]))" },
+  { group: "Bandwidth used", key: "net_day", label: "Total", unit: "bytes", note: "Last 24 hours", query: `${MOVED("transmit", "24h")} + ${MOVED("receive", "24h")}` },
+  { group: "Bandwidth used", key: "net_month", label: "Total", unit: "bytes", note: "Last 30 days", query: `${MOVED("transmit", "30d")} + ${MOVED("receive", "30d")}` },
+  { group: "Bandwidth used", key: "net_out", label: "Sent out", unit: "bytes", note: "Last 30 days", query: MOVED("transmit", "30d") },
+  { group: "Bandwidth used", key: "net_in", label: "Received", unit: "bytes", note: "Last 30 days", query: MOVED("receive", "30d") },
+  { group: "Server and services", key: "cpu", label: "Server CPU", unit: "percent", query: CPU, warn: 70, bad: 85 },
+  { group: "Server and services", key: "ram", label: "Server RAM", unit: "percent", query: MEM, warn: 80, bad: 90 },
+  { group: "Server and services", key: "disk", label: "Disk used", unit: "percent", query: DISK, warn: 70, bad: 80 },
+  { group: "Server and services", key: "swap", label: "Swap used", unit: "bytes", query: "node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes", warn: 268435456, bad: 1073741824 },
+  { group: "Server and services", key: "rps", label: "API requests / s", unit: "rate", query: `sum(rate(${API}_count{${SELF}}[2m]))` },
+  { group: "Server and services", key: "errors", label: "API errors (5xx)", unit: "percent", query: ERR, warn: 1, bad: 2 },
+  { group: "Server and services", key: "p95", label: "API p95 latency", unit: "seconds", query: P95, warn: 0.5, bad: 1 },
+  { group: "Server and services", key: "db", label: "DB connections", unit: "count", query: `sum(pg_stat_activity_count{${DB}})`, warn: 60, bad: 80 },
+  { group: "Server and services", key: "waiting", label: "DB queue (PgBouncer)", unit: "count", query: "sum(pgbouncer_pools_client_waiting_connections)", warn: 5, bad: 20 },
+  { group: "Server and services", key: "pg", label: "Postgres", unit: "updown", query: "min(pg_up)" },
+  { group: "Server and services", key: "containers", label: "Containers running", unit: "count", query: `count(container_last_seen{${SVC}!=""})` },
 ];
 
 /** Charts, grouped into sections. Each line: [query, legend] where {{label}} is filled from the series. */
