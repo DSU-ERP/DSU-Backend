@@ -79,7 +79,7 @@ test("Company ownership, owner approvals and attribution", { timeout: 300000 }, 
   const edit = await act("ravi", "company.save", { id: acme.id, revision: acmeRevision, name: "Acme Systems Pvt. Ltd.", industry: "Retail" });
   assert.equal(edit.status, 409, JSON.stringify(edit.body));
   assert.equal(edit.body.error.code, "APPROVAL_REQUIRED");
-  assert.equal((await act("chief", "company.delete", { id: acme.id })).status, 409);
+  assert.equal((await act("chief", "company.delete", { id: acme.id })).status, 409, "the name must be confirmed");
   // The Chief has no override either.
   assert.equal((await call("POST", `placement/outreach/${outreach.id}`, "chief", { revision: outreach.revision + 1, officerId: ravi })).status, 409);
 

@@ -117,6 +117,8 @@ const required = [
   ["function", "placement", "offer_stipend", null],
   // 202612240002_cancelled_drives.sql
   ["function", "placement", "cancel_open_offers", null],
+  // 202612240004_delete_companies.sql
+  ["function", "placement", "can_delete_company", null],
 ];
 
 const missingSql = `
