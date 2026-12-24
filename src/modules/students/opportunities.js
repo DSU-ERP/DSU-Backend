@@ -2,6 +2,7 @@ import { z } from "zod";
 import { runStudent, activity } from "./context.js";
 import { compareDecimal, validCgpa } from "../analytics/categoryRules.js";
 import { databaseError, httpError } from "../../platform/http/errors.js";
+import { readPdf, storePdf } from "../files/storage.js";
 // SQL dates are selected as YYYY-MM-DD text. A Date object (other drivers)
 // is read in campus time so the comparison never uses "Sat Oct 10 ..." text.
 const dateText = (value) =>
@@ -59,6 +60,8 @@ export function opportunityEligibility(
     );
   if (!drive.published || !["upcoming", "ongoing"].includes(drive.status))
     gaps.push("Registration is not open.");
+  else if (drive.held_at)
+    gaps.push("This drive is on hold. You can apply once the placement office resumes it.");
   if (drive.registration_deadline && dateText(drive.registration_deadline) < today)
     gaps.push("The registration deadline has passed.");
   return {
@@ -128,7 +131,13 @@ export function placementSummary(record) {
     highestStipend: stipends.length ? Math.max(...stipends) : null,
   };
 }
-export function registerOpportunityRoutes(api, { pool }) {
+export function registerOpportunityRoutes(api, { pool, storage }) {
+  // Drives the student was eligible for, applied to and was selected in.
+  api.get("/student/insights", async (req) =>
+    runStudent(pool, req.actor.id, async (client) => ({
+      data: (await client.query("SELECT student.drive_insights() AS data")).rows[0].data,
+    })),
+  );
   api.get("/student/placement-record", async (req) =>
     runStudent(pool, req.actor.id, async (client) => {
       const record = (await client.query("SELECT student.placement_record() AS data")).rows[0]
@@ -281,6 +290,33 @@ export function registerOpportunityRoutes(api, { pool }) {
       }
     });
   });
+  // The offer letter (PDF) for one of the student's own active offers. Uploading
+  // again replaces it. Officers open it from the student's page.
+  api.post(
+    "/student/offers/:id/letter",
+    { bodyLimit: 15 * 1024 * 1024, config: { rateLimit: { max: 5, timeWindow: "1 minute" } } },
+    async (req) => {
+      const id = z.uuid().parse(req.params.id);
+      const body = z
+        .object({ filename: z.string().min(1).max(200), data: z.string().max(14 * 1024 * 1024) })
+        .strict()
+        .parse(req.body);
+      const file = readPdf(body.filename, body.data);
+      const official = await runStudent(pool, req.actor.id, async (_client, student) => student);
+      const saved = await storePdf(storage, { bucket: "resumes", kind: "offer-letter", ownerId: official.id, file }, (stored) =>
+        runStudent(pool, req.actor.id, async (client) => {
+          try {
+            const { rows } = await client.query("SELECT student.save_offer_letter($1::uuid,$2::jsonb) AS result", [id, JSON.stringify(stored)]);
+            return { id: stored.id, filename: stored.filename, replaced: rows[0].result.replaced };
+          } catch (error) {
+            throw databaseError(error);
+          }
+        }),
+      );
+      if (saved.replaced) await storage.remove(saved.replaced.bucket, saved.replaced.path);
+      return { data: { fileId: saved.id, filename: saved.filename } };
+    },
+  );
   api.post("/student/opportunities/:id/withdraw", async (req) => {
     const id = z.uuid().parse(req.params.id);
     z.object({ confirmed: z.literal(true) })

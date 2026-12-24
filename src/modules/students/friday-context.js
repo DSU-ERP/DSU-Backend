@@ -42,7 +42,7 @@ export async function studentPlacementContext(client, actor, message, now = new 
       `SELECT d.id,d.title,c.name AS company,c.industry,c.website,left(coalesce(c.about,''),400) AS about,d.employment_type,d.job_category,
         d.package_lpa::text,d.ctc_fixed_lpa::text,d.ctc_variable_lpa::text,d.stipend_monthly::text,d.internship_months,d.bond_months,
         d.bond_details,d.work_mode,d.joining_date::text,d.location,d.openings,d.rounds,left(d.skills,300) AS skills,
-        d.drive_date::text,d.registration_deadline::text,d.status,
+        d.drive_date::text,d.registration_deadline::text,placement.drive_state(d.status,d.held_at) AS status,
         (SELECT r.status FROM placement.registrations r WHERE r.drive_id=d.id AND r.student_id=erp.actor_student()) AS my_application
        FROM placement.drives d JOIN placement.companies c ON c.id=d.company_id
        WHERE d.status IN ('upcoming','ongoing')

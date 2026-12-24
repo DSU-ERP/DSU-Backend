@@ -19,6 +19,11 @@ const PLACEMENT_RESOURCES = new Set([
   "profile",
   "opportunities",
   "placement-record",
+  // Answering an offer and uploading its letter; the drives a student was eligible for.
+  "offers",
+  "insights",
+  // The student's own "email me placement updates" switch.
+  "settings",
   "resumes",
   "documents",
   "files",

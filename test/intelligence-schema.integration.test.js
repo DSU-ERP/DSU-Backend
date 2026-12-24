@@ -247,7 +247,7 @@ test("student intelligence schema: ranks, officer reads, RLS and visibility", { 
     assert.equal(cse.kpis.placed, 2);
     assert.equal(cse.kpis.activeOffers, 3); // R01 twice, R05 once
     assert.equal(cse.kpis.companies, 1); // drives ignore the department filter
-    assert.deepEqual(cse.departments, [{ department: "CSE", total: 6, eligible: 4, placed: 2 }]);
+    assert.deepEqual(cse.departments, [{ department: "CSE", total: 6, eligible: 4, driveEligible: 4, placed: 2 }]);
     assert.equal(cse.status.reduce((sum, s) => sum + s.count, 0), 6);
     const everyone = (await rpc("officer", "overview_charts")).data;
     assert.equal(everyone.kpis.totalStudents, 10);

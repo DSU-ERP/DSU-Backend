@@ -48,7 +48,7 @@ test("FRIDAY documents: officers only, contact-safe by default, owned, audited, 
   await add("D1", "ME", 8.2); // eligible, unplaced
   await offer(d4, a, 4);
   await offer(d12, b, 12);
-  await offer(intern, c, 3); // internship offers count, as in the placement overview
+  await offer(intern, c, 3); // internship offers count, but in a category of their own
 
   const app = await buildApp({
     pool, logger: false,
@@ -99,11 +99,11 @@ test("FRIDAY documents: officers only, contact-safe by default, owned, audited, 
   const total = status.find((r) => r.Branch === "Total");
   assert.deepEqual([total.Registered, total.Eligible, total["Total offers"], total["Students placed"], total["Eligible students placed"], total["Placement rate (eligible)"]], [4, 4, 3, 3, 3, 0.75]);
   const cats = rowsOf(sheet("Offers by package category")).find((r) => r.Branch === "Total");
-  assert.deepEqual([cats["Regular (up to 5 LPA)"], cats["Super Dream (10-15 LPA)"], cats.Total], [2, 1, 3]);
+  assert.deepEqual([cats["Regular (up to 5 LPA)"], cats["Super Dream (10-15 LPA)"], cats.Total], [1, 1, 3]);
   assert.deepEqual(rowsOf(sheet("Zero-select companies")).map((r) => r.Company), ["Nobody Hired"]);
   const placed = rowsOf(sheet("Students placed"));
   assert.deepEqual(placed.map((r) => r.USN), ["B1", "A1", "C1"]);
-  assert.deepEqual(placed.map((r) => r.Category), ["Super Dream", "Regular", "Regular"]);
+  assert.deepEqual(placed.map((r) => r.Category), ["Super Dream", "Regular", "Internship"]);
   assert.ok(!("Email" in placed[0]) && !("Phone" in placed[0]));
   assert.deepEqual(rowsOf(sheet("Eligible students")).map((r) => r.USN).sort(), ["D1"]);
 
@@ -134,7 +134,7 @@ test("FRIDAY documents: officers only, contact-safe by default, owned, audited, 
     await client.query("BEGIN");
     await client.query("SET LOCAL ROLE dsu_friday_reader");
     const cats = (await client.query("SELECT package_category, count(*)::int n FROM friday.offers GROUP BY 1 ORDER BY 1")).rows;
-    assert.deepEqual(cats, [{ package_category: "regular", n: 2 }, { package_category: "super-dream", n: 1 }]);
+    assert.deepEqual(cats, [{ package_category: "internship", n: 1 }, { package_category: "regular", n: 1 }, { package_category: "super-dream", n: 1 }]);
     await client.query("ROLLBACK");
   } finally {
     client.release();

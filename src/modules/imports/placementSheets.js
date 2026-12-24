@@ -264,7 +264,7 @@ export async function importPlacementSheets(client, payload, { apply = false, sh
   for (const [kind, list] of [["placed", payload.placed], ["interns", payload.interns]]) {
     const valid = list.filter((x) => {
       if (kind === "interns") { if (x.stipend !== null && x.stipend > 10000000) x.stipend = null; return true; }
-      if (x.ctc === null || x.ctc > 10000) { unresolved.invalidPackage.push(`${x.batch}:${x.usn}`); return false; }
+      if (x.ctc === null || x.ctc <= 0 || x.ctc > 10000) { unresolved.invalidPackage.push(`${x.batch}:${x.usn}`); return false; }
       return true;
     });
     for (const x of list) if (!valid.includes(x)) {

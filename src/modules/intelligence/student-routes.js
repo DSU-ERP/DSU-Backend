@@ -207,6 +207,8 @@ const onboardingBody = z.discriminatedUnion("action", [
     })
     .strict(),
   z.object({ action: z.literal("complete"), consent: z.literal(true), revision }).strict(),
+  // Share one linked platform with officers, whichever setting was hiding it.
+  z.object({ action: z.literal("share"), platform: z.enum(["github", "leetcode"]), consent: z.literal(true) }).strict(),
 ]);
 const platformParams = z.object({ platform: z.enum(PLATFORMS) }).strict();
 const platformBody = z.discriminatedUnion("action", [
@@ -275,6 +277,23 @@ export function registerStudentSkillRoutes(api, { pool, env = {}, integrations }
             "UPDATE student.skill_profiles SET visibility=$2::jsonb,visibility_saved_at=now(),revision=revision+1,updated_at=now() WHERE student_id=$1",
             [sid, JSON.stringify(body.visibility)],
           );
+          await requestRanking(client, sid);
+        } else if (body.action === "share") {
+          const shared = await client.query(
+            "UPDATE student.platform_accounts SET visible=true,revision=revision+1,updated_at=now() WHERE student_id=$1 AND platform=$2 AND state='linked' RETURNING id",
+            [sid, body.platform],
+          );
+          if (!shared.rows.length)
+            throw direct(409, "PLATFORM_NOT_LINKED", `Connect ${body.platform === "github" ? "GitHub" : "LeetCode"} before sharing it.`);
+          // Only the switches that hide this platform change; the others stay as saved.
+          const needed = body.platform === "github" ? { platforms: true, projects: true } : { platforms: true };
+          await client.query(
+            `UPDATE student.skill_profiles SET visibility=visibility||$2::jsonb,consent_version=$3,
+               consented_at=CASE WHEN consented_at IS NULL OR consent_version IS DISTINCT FROM $3 THEN now() ELSE consented_at END,
+               revision=revision+1,updated_at=now() WHERE student_id=$1`,
+            [sid, JSON.stringify(needed), CONSENT_VERSION],
+          );
+          await audit(client, req.actor.id, "skills.platform.share", shared.rows[0].id);
           await requestRanking(client, sid);
         } else {
           const accounts = (await client.query("SELECT platform,state FROM student.platform_accounts WHERE student_id=$1", [sid])).rows;

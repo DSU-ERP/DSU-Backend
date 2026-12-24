@@ -183,7 +183,7 @@ export async function getMyStudentProfile(client, ctx) {
     ? withMetricLabels(githubRow.account.metrics.filter((m) => isActivity(m.metric)))
     : [];
 
-  let repositories = [], featured = [], pinned = [];
+  let repositories = [], repositoryCount = 0, featured = [], selected = [], pinned = [];
   if (githubRow) {
     repositories = (await query(
       client,
@@ -195,6 +195,14 @@ export async function getMyStudentProfile(client, ctx) {
        ORDER BY r.recommendation_score DESC NULLS LAST,r.stars DESC,r.repo_id LIMIT 30`,
       [githubRow.id],
     )).map((row) => row.repo);
+    [{ n: repositoryCount }] = await query(client, "SELECT count(*)::int AS n FROM student.github_repositories WHERE account_id=$1", [githubRow.id]);
+    // The student's saved choices as stored, including any that a pin replaces
+    // in `featured`, so saving again never drops one.
+    selected = (await query(
+      client,
+      "SELECT repo_id::text AS id FROM student.featured_projects WHERE student_id=$1 AND account_id=$2 ORDER BY position",
+      [id, githubRow.id],
+    )).map((row) => row.id);
     pinned = (await query(
       client,
       `SELECT ${REPO_CARD}||jsonb_build_object('repoId',r.repo_id::text,'pinOrder',r.pin_order) AS repo
@@ -239,7 +247,7 @@ export async function getMyStudentProfile(client, ctx) {
     onboarding,
     visibility,
     accounts,
-    github: { repositories, featured, pinned, activity },
+    github: { repositories, repositoryCount, featured, selected, pinned, activity },
     summary: shapeSummary(summaryRow?.s),
     readiness: readinessNotes({ academic, onboarding, visibility, accounts, repositories, featured, viewer: "student" }),
     revision: profileRow?.revision ?? 0,

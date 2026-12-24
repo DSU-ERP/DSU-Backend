@@ -108,6 +108,15 @@ const required = [
   ["function", "student", "expire_attempts", null],
   // 202612080012_interview_session_expiry.sql
   ["function", "student", "expired_interview_sessions", null],
+  // 202612230002_drive_on_hold.sql
+  ["column", "placement", "drives", "held_at"],
+  // 202612230004_offer_letters_and_insights.sql
+  ["function", "student", "offer_letters_due", null],
+  // 202612240001_offer_totals_and_packages.sql
+  ["function", "placement", "offer_package_required", null],
+  ["function", "placement", "offer_stipend", null],
+  // 202612240002_cancelled_drives.sql
+  ["function", "placement", "cancel_open_offers", null],
 ];
 
 const missingSql = `

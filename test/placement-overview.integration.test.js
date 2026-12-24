@@ -36,7 +36,7 @@ test("overview aggregation: search, distinct placements, empty scope and authori
   assert.equal(all.kpis.placementRate,25); assert.equal(all.kpis.eligiblePlacementRate,50);
   assert.deepEqual(all.status.map(s=>s.count),[1,1,1,1]);
   assert.equal(all.status.reduce((sum,s)=>sum+s.count,0),all.kpis.totalStudents);
-  assert.deepEqual(all.departments,[{department:"CSE",total:4,eligible:2,placed:1}]);
+  assert.deepEqual(all.departments,[{department:"CSE",total:4,driveEligible:0,eligible:2,placed:1}]);
   const searched=await read("overview/charts?batch=2027&department=CSE&search=Target");
   const report=await read("overview?batch=2027&department=CSE&search=Target");
   assert.equal(searched.kpis.totalStudents,2);assert.equal(searched.kpis.totalStudents,report.summary.students);

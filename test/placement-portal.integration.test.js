@@ -66,7 +66,7 @@ test("company details, hiring targets, round tracking and student track records"
   assert.equal(report.counts.active_offers, 1);
   const companies = await read("/placement/companies");
   const row = companies.rows.find((r) => r.id === company.id);
-  assert.equal(Number(row.openings), 2);
+  assert.equal("openings" in row, false, "the companies list no longer adds up openings");
   assert.equal(Number(row.selected), 1);
 
   // 5. The student's own track record.

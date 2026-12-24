@@ -36,11 +36,14 @@ export function academicScore(cgpaValue, model) {
 // ---- Shared platform state --------------------------------------------------------
 const LABEL = { leetcode: "LeetCode", github: "GitHub" };
 
-/** Status of a platform account before its data is scored, or null when it can be scored. */
+/**
+ * Status of a platform account before its data is scored, or null when it can be scored.
+ * shared: true, or the reason (text) the student's data is hidden from officers.
+ */
 export function platformGate(platform, account, shared, model, now) {
   const name = LABEL[platform];
   if (!account || account.state !== "linked") return { status: "not_linked", reason: `${name} is not linked.` };
-  if (!shared) return { status: "hidden", reason: `The student has not shared ${name} with placement officers.` };
+  if (shared !== true) return { status: "hidden", reason: shared || `The student has not shared ${name} with placement officers.` };
   if (account.disputed) return { status: "disputed", reason: `This ${name} username is also linked by another student. It is excluded until resolved.` };
   if (!account.lastSyncedAt)
     return account.syncError
@@ -289,17 +292,25 @@ export function inputHash(input, model) {
   return createHash("sha256").update(JSON.stringify({ model: model.version, input })).digest("hex");
 }
 
+/** True, or which of the student's settings keeps a platform from officers. */
+function sharing(platform, input) {
+  const name = LABEL[platform], visibility = input.visibility || {};
+  if (input.consented !== true) return `Not shared: the student has not agreed to share ${name} with placement officers yet.`;
+  if (input[platform]?.visible === false) return `Not shared: the student's ${name} account is hidden from placement officers.`;
+  if (visibility.platforms === false) return "Not shared: the student's platform links and figures are hidden from placement officers.";
+  if (platform === "github" && visibility.projects === false) return "Not shared: the student's projects are hidden from placement officers.";
+  return true;
+}
+
 /**
  * Evaluates one student. input: {id, cgpa, consented, visibility, leetcode, github}
  * as returned by ranking.calculation_inputs(). Returns everything stored in
  * ranking.scores plus the topic rows.
  */
 export function evaluateStudent(input, model, now = Date.now()) {
-  const visibility = input.visibility || {};
-  const consented = input.consented === true;
   const academic = academicScore(input.cgpa, model);
-  const dsa = dsaScore(input.leetcode, consented && visibility.platforms !== false && input.leetcode?.visible !== false, model, now);
-  const gh = githubScore(input.github, consented && visibility.platforms !== false && visibility.projects !== false && input.github?.visible !== false, model, now);
+  const dsa = dsaScore(input.leetcode, sharing("leetcode", input), model, now);
+  const gh = githubScore(input.github, sharing("github", input), model, now);
   const { repositories, ...github } = gh;
   const parts = { academic, dsa, github };
   const w = model.weights;

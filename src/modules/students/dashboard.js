@@ -27,7 +27,7 @@ export function activityStreak(
 export async function dashboardData(client, official, actor) {
   // One database round trip and one consistent snapshot, inside the existing
   // actor transaction. Never cache private student data across requests.
-  const { profile, interviews, sessions, latestSession, resume, attempts, activity, pipeline, schedule, deadlines, applications, notifications } = (
+  const { profile, interviews, sessions, latestSession, resume, attempts, activity, pipeline, schedule, deadlines, applications, notifications, lettersDue } = (
     await client.query(
       `SELECT (SELECT to_jsonb(row) FROM (SELECT details,onboarded FROM student.profiles WHERE user_id=$1) row) AS "profile",
       (SELECT to_jsonb(row) FROM (SELECT count(*)::int plans FROM student.interviews WHERE user_id=$1 AND NOT archived) row) AS "interviews",
@@ -43,9 +43,10 @@ export async function dashboardData(client, official, actor) {
       (SELECT coalesce(jsonb_agg(row), '[]'::jsonb) FROM (SELECT (created_at AT TIME ZONE 'Asia/Kolkata')::date::text AS day,count(*)::int AS count FROM student.activity WHERE user_id=$1 AND kind IN ('interview.completed','assessment.completed','resume.analyzed') AND created_at>now()-interval '1 year' GROUP BY 1 ORDER BY 1 DESC) row) AS "activity",
       (SELECT to_jsonb(row) FROM (SELECT count(*) FILTER(WHERE status='registered')::int registered,count(*) FILTER(WHERE status='in-progress')::int in_progress,count(*) FILTER(WHERE status='selected')::int selected,count(*) FILTER(WHERE status='placed')::int placed,count(*) FILTER(WHERE status='rejected')::int rejected,count(*)::int total FROM placement.registrations WHERE student_id=$2) row) AS "pipeline",
       (SELECT coalesce(jsonb_agg(row), '[]'::jsonb) FROM (SELECT id,title,kind,starts_at,ends_at,location FROM student.calendar_events WHERE starts_at>=now() AND starts_at<now()+interval '48 hours' ORDER BY starts_at LIMIT 12) row) AS "schedule",
-      (SELECT coalesce(jsonb_agg(row), '[]'::jsonb) FROM (SELECT d.id,d.title,c.name company,d.registration_deadline::text AS registration_deadline FROM placement.drives d JOIN placement.companies c ON c.id=d.company_id WHERE d.status IN ('upcoming','ongoing') AND d.registration_deadline>=(now() AT TIME ZONE 'Asia/Kolkata')::date ORDER BY d.registration_deadline LIMIT 8) row) AS "deadlines",
+      (SELECT coalesce(jsonb_agg(row), '[]'::jsonb) FROM (SELECT d.id,d.title,c.name company,d.registration_deadline::text AS registration_deadline FROM placement.drives d JOIN placement.companies c ON c.id=d.company_id WHERE d.status IN ('upcoming','ongoing') AND d.held_at IS NULL AND d.registration_deadline>=(now() AT TIME ZONE 'Asia/Kolkata')::date ORDER BY d.registration_deadline LIMIT 8) row) AS "deadlines",
       (SELECT coalesce(jsonb_agg(row), '[]'::jsonb) FROM (SELECT r.id,r.status,r.current_round,d.title,c.name company,d.id drive_id FROM placement.registrations r JOIN placement.drives d ON d.id=r.drive_id JOIN placement.companies c ON c.id=d.company_id WHERE r.student_id=$2 ORDER BY r.created_at DESC LIMIT 20) row) AS "applications",
-      (SELECT coalesce(jsonb_agg(row), '[]'::jsonb) FROM (SELECT * FROM (SELECT id,title,body,href,read_at,created_at FROM student.notifications WHERE user_id=$1 UNION ALL SELECT b.id,b.title,b.body,b.href,r.read_at,b.created_at FROM student.broadcasts b LEFT JOIN student.notice_reads r ON r.broadcast_id=b.id AND r.user_id=$1) notices ORDER BY created_at DESC LIMIT 8) row) AS "notifications"`,
+      (SELECT coalesce(jsonb_agg(row), '[]'::jsonb) FROM (SELECT * FROM (SELECT id,title,body,href,read_at,created_at FROM student.notifications WHERE user_id=$1 UNION ALL SELECT b.id,b.title,b.body,b.href,r.read_at,b.created_at FROM student.broadcasts b LEFT JOIN student.notice_reads r ON r.broadcast_id=b.id AND r.user_id=$1) notices ORDER BY created_at DESC LIMIT 8) row) AS "notifications",
+      student.offer_letters_due() AS "lettersDue"`,
       [actor, official.id],
     )
   ).rows[0];
@@ -124,6 +125,8 @@ export async function dashboardData(client, official, actor) {
     deadlines,
     applications,
     notifications,
+    // Offers still missing their (compulsory) offer letter.
+    lettersDue,
     next,
     academicEligibility:
       official.cgpa === null ? null : Number(official.cgpa) >= 6.75,

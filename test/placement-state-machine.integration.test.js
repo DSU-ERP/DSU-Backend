@@ -302,7 +302,7 @@ test("officers and students withdraw under one rule", { timeout: 180000 }, async
 
 test("the student view and SQL apply the same upward-only package rule", { timeout: 180000 }, async (t) => {
   const { db, students, drive, register, offer } = await setup(t);
-  const packages = [0, 2.5, 5, 5.01, 7.5, 10, 10.01, 12, 15, 15.01, 50];
+  const packages = [0.5, 2.5, 5, 5.01, 7.5, 10, 10.01, 12, 15, 15.01, 50];
   // One student per offer package, plus one with no offer and one with only an internship offer.
   const holders = [];
   for (const [i, pkg] of packages.entries()) {

@@ -29,8 +29,9 @@ Conventions (the same rules as the platform's official placement overview; alway
 - Placed students = distinct students with at least one active offer. Unplaced = students - placed.
 - Eligible students = students with students.placement_eligible true (valid CGPA of 6.75 or above). Eligible students placed = eligible students with at least one active offer.
 - Placement rate = eligible students placed / eligible students x 100, overall and per branch (never placed / all students). Alias it placement_rate_pct and always show eligible_students and eligible_students_placed beside it so the base is visible. Total students and all students placed may be shown as separate figures.
-- Average, median and highest package = over all active offers of those students (avg, percentile_cont(0.5), max of offers.package_lpa).
-- Package bands: offers.package_category is 'regular' (up to 5 LPA), 'dream' (5-10), 'super-dream' (10-15), 'mega' (above 15). Packages are in LPA.
+- Average, median and highest package = over the active offers of those students that are not internships: avg, percentile_cont(0.5), max of nullif(offers.package_lpa, 0) with offers.employment_type IS DISTINCT FROM 'internship'. An internship counts as an offer, but its package_lpa only stands in for its stipend: never report it as a salary.
+- Report internships in a section of their own when they matter to the question: offers.employment_type = 'internship', paid by offers.stipend_monthly in rupees a month.
+- Package bands: offers.package_category is 'regular' (up to 5 LPA), 'dream' (5-10), 'super-dream' (10-15), 'mega' (above 15), or 'internship' for an internship, which has no band. Packages are in LPA.
 - Branch: coalesce(students.department_name, students.department).
 - offers.student_id joins students.id; offers.drive_id joins drives.id; offers.company_id joins companies.id.
 - When something happened: drives.drive_date. created_at only says when a record was entered (many were imported in bulk), so use it only for "added today / this week" style questions.

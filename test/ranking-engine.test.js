@@ -233,3 +233,14 @@ test("topics: DSA only from verified LeetCode tags above the minimum; no core-su
   const known = new Map(TOPICS.map((t) => [t.code, t.source]));
   for (const t of r.topics) assert.equal(known.get(t.code), t.source);
 });
+
+test("a hidden platform names the setting that hides it", () => {
+  const input = { id: "x", cgpa: 8, consented: true, visibility: {}, leetcode: null, github: github([strongRepo(1)]) };
+  const reason = (over) => evaluateStudent({ ...input, ...over }, model, NOW).github;
+  assert.equal(reason({}).status, "scored");
+  assert.match(reason({ consented: false }).reason, /has not agreed to share/);
+  assert.match(reason({ github: { ...input.github, visible: false } }).reason, /GitHub account is hidden/);
+  assert.match(reason({ visibility: { platforms: false } }).reason, /platform links and figures are hidden/);
+  assert.match(reason({ visibility: { projects: false } }).reason, /projects are hidden/);
+  for (const over of [{ consented: false }, { visibility: { projects: false } }]) assert.equal(reason(over).status, "hidden");
+});

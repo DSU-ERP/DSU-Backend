@@ -13,7 +13,7 @@ export function registerStudentRoutes(api, { pool, generate, env, research, stor
   registerDashboardRoutes(api, { pool, generate });
   registerCareerRoutes(api, { pool, generate });
   registerDocumentRoutes(api, { pool, generate, storage });
-  registerOpportunityRoutes(api, { pool, generate });
+  registerOpportunityRoutes(api, { pool, generate, storage });
   registerCalendarRoutes(api, { pool, generate });
   registerChatRoutes(api, { pool, generate, research, env });
   registerInterviewRoutes(api, { pool, generate });
