@@ -21,6 +21,8 @@ const link = z
       ),
   ])
   .default("");
+// Every student here belongs to the School of Engineering, so it is filled in, not asked.
+export const SCHOOL = "Engineering";
 export const profileSchema = z
   .object({
     fullName: z.string().trim().min(2).max(200),
@@ -55,7 +57,10 @@ export const profileSchema = z
     skills: z.string().trim().max(2000).default(''),
     internshipPreference: text,
   })
-  .strict();
+  .strict()
+  // Specialization and dream roles are no longer kept. Pages opened before they
+  // were removed still send them, so they are accepted and dropped.
+  .transform(({ specialization: _specialization, dreamRoles: _dreamRoles, ...details }) => ({ ...details, school: SCHOOL }));
 
 /**
  * Profile details a student cannot change once registered. Students see them
@@ -65,7 +70,7 @@ export const profileSchema = z
  */
 export const LOCKED_PROFILE_KEYS = Object.freeze([
   "fullName", "phone", "city", "university", "campus", "school", "department",
-  "program", "specialization", "semester", "graduationYear", "dreamRoles", "bio",
+  "program", "semester", "graduationYear", "bio",
   "attendanceGoal",
 ]);
 

@@ -149,7 +149,7 @@ test(
       },
     );
     await t.test(
-      "the USN fills in batch, year and branch; record name and phone stay; no interests needed",
+      "the USN fills in batch and year, school is Engineering, no specialization; record name and phone stay; no interests needed",
       async () => {
         const id = await record("usn.student@university.invalid");
         await db.query("UPDATE erp.students SET enrollment_no='ENG23RA0001', source_batch='2027' WHERE id=$1", [id]);
@@ -163,7 +163,7 @@ test(
         const saved = (await request(who)).profile;
         assert.deepEqual(
           [saved.details.fullName, saved.details.phone, saved.details.specialization, saved.details.graduationYear, saved.details.school, saved.details.leetcode],
-          ["Official Student", "0000000000", "Robotics and Artificial Intelligence", "2027", "Engineering", "https://leetcode.com/u/example"],
+          ["Official Student", "0000000000", undefined, "2027", "Engineering", "https://leetcode.com/u/example"],
         );
         assert.equal((await db.query("SELECT academic->>'yearOfStudy' y FROM student.registration_drafts WHERE user_id=$1", [who])).rows[0].y, "4", "year of study from the USN, not the typed 1");
       },
@@ -213,14 +213,14 @@ test(
         // draft while the profile stays onboarded; the fields still save.
         const later = await request(
           matchedUser,
-          payload({ revision: 2, step: 1, complete: false, details: { ...payload().details, dreamRoles: "Data engineer" } }),
+          payload({ revision: 2, step: 1, complete: false, details: { ...payload().details, city: "Synthetic City" } }),
         );
         assert.equal(later.status, "completed");
         assert.equal(later.home, "/student/dashboard");
         const after = await request(matchedUser);
         assert.equal(after.draft.status, "completed");
         assert.equal(after.draft.step, 1);
-        assert.equal(after.draft.details.dreamRoles, "Data engineer");
+        assert.equal(after.draft.details.city, "Synthetic City");
         assert.equal(after.profile.onboarded, true);
       },
     );

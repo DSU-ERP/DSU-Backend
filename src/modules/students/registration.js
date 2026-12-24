@@ -83,13 +83,9 @@ export function registerRegistrationRoutes(api, { pool }) {
           "Complete your academic details and confirm them.",
         );
       const details = { ...input.details };
-      // What the USN says (school, graduating batch, year of study, branch) is filled in, not typed.
+      // What the USN says (graduating batch, year of study) is filled in, not typed.
       const usn = usnFacts(identity.official?.enrollment_no || input.academic.enrollmentNo);
-      if (usn) {
-        if (usn.school) details.school = usn.school;
-        if (usn.specialization) details.specialization = usn.specialization;
-        details.graduationYear = usn.graduationYear;
-      }
+      if (usn) details.graduationYear = usn.graduationYear;
       // Personal links stay editable; official details are never written here.
       // Name always, and phone when the record has one, come from the university record.
       if (identity.official?.phone) details.phone = identity.official.phone;

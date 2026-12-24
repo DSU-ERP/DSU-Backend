@@ -376,8 +376,6 @@ export function studentChatGraph({ pool, generate, research, env = {} }) {
               : {}),
           },
           profile: {
-            dreamRoles: profile.dreamRoles,
-            specialization: profile.specialization,
             bio: profile.bio,
             skills: profile.skills,
             interests: profile.interests,
