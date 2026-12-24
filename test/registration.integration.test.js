@@ -165,6 +165,8 @@ test(
           [saved.details.fullName, saved.details.phone, saved.details.specialization, saved.details.graduationYear, saved.details.school, saved.details.leetcode],
           ["Official Student", "0000000000", undefined, "2027", "Engineering", "https://leetcode.com/u/example"],
         );
+        assert.deepEqual((await db.query("SELECT handle,state FROM student.platform_accounts WHERE student_id=$1", [id])).rows,
+          [{ handle: "example", state: "linked" }], "the LeetCode link from sign-up is not asked for again");
         assert.equal((await db.query("SELECT academic->>'yearOfStudy' y FROM student.registration_drafts WHERE user_id=$1", [who])).rows[0].y, "4", "year of study from the USN, not the typed 1");
       },
     );

@@ -119,6 +119,20 @@ const clearSyncedData = (client, account) =>
   client.query("SELECT student.clear_platform_data($1::uuid)", [account.id]);
 /** Queues the student's Students Ranking recalculation after a sharing or platform change. */
 const requestRanking = (client, studentId) => client.query("SELECT ranking.request_recalculation($1,'student')", [studentId]);
+const ALL_SHARED = JSON.stringify({ platforms: true, projects: true, activity: true, summary: true });
+/**
+ * The placement portal has no sharing choice: placement officers see every
+ * platform a student links, and the pages where they link one say so.
+ */
+const shareLinked = async (client, studentId) => {
+  await client.query("UPDATE student.platform_accounts SET visible=true WHERE student_id=$1 AND state='linked' AND NOT visible", [studentId]);
+  await client.query(
+    `UPDATE student.skill_profiles SET visibility=$2::jsonb,consent_version=$3,
+       consented_at=CASE WHEN consented_at IS NULL OR consent_version IS DISTINCT FROM $3 THEN now() ELSE consented_at END
+     WHERE student_id=$1 AND EXISTS(SELECT 1 FROM student.platform_accounts a WHERE a.student_id=$1 AND a.state='linked')`,
+    [studentId, ALL_SHARED, CONSENT_VERSION],
+  );
+};
 /** Creates the profile row if needed and bumps its revision (any onboarding-relevant change). */
 const touchProfile = async (client, studentId) => {
   await client.query(
@@ -126,8 +140,66 @@ const touchProfile = async (client, studentId) => {
      ON CONFLICT (student_id) DO UPDATE SET revision=student.skill_profiles.revision+1,updated_at=now()`,
     [studentId],
   );
+  if (placementOnly()) await shareLinked(client, studentId);
   await requestRanking(client, studentId);
 };
+
+/** Links a platform by its public profile: the one path for the skills profile, the career links and sign-up. */
+async function linkAccount(client, { actorId, official, platform, normalized, submitted = {}, visible }) {
+  const sid = official.id;
+  const syncs = SYNCABLE_PLATFORMS.includes(platform);
+  const existing = await lockAccount(client, sid, platform);
+  if (existing && existing.handle !== normalized.handle) await clearSyncedData(client, existing);
+  let account = await upsertAccount(client, sid, platform, {
+    state: "linked",
+    handle: normalized.handle,
+    profileUrl: normalized.profileUrl,
+    authMethod: syncs ? "public_api" : "link_only",
+    ownership: "student_submitted",
+    submitted,
+    visible,
+    syncStatus: syncs ? "pending" : "not_applicable",
+  });
+  if (platform === "leetcode") {
+    const match = nameMatch(official.full_name, { username: normalized.handle });
+    account = (
+      await client.query("UPDATE student.platform_accounts SET name_match=$2,name_match_source=$3 WHERE id=$1 RETURNING *", [
+        account.id, match.status, match.source,
+      ])
+    ).rows[0];
+  }
+  if (syncs) await enqueue(client, account, "connect");
+  await audit(client, actorId, "skills.platform.connect", account.id);
+  return account;
+}
+
+/**
+ * Keeps the career links on the student's profile equal to the linked account.
+ * The revision moves too, so a profile page left open cannot put the old link back.
+ */
+const saveCareerLink = (client, actorId, platform, url) =>
+  client.query(
+    `UPDATE student.profiles SET details=jsonb_set(details,ARRAY[$2::text],to_jsonb($3::text)),revision=revision+1,updated_at=now()
+     WHERE user_id=$1 AND details->>$2::text IS DISTINCT FROM $3::text`,
+    [actorId, platform, url],
+  );
+
+/** The LeetCode link typed in the career links or at sign-up, or null when none was given. */
+export function careerLeetCode(value) {
+  if (!value) return null;
+  const normalized = normalizePlatformValue("leetcode", value);
+  if (!normalized)
+    throw httpError(400, "INVALID_PLATFORM_HANDLE", "Enter your own LeetCode profile link, for example https://leetcode.com/u/your-name.");
+  return normalized;
+}
+/** Links that LeetCode profile in the skills profile too, unless it already is. */
+export async function linkCareerLeetCode(client, actorId, official, normalized) {
+  if (!normalized) return;
+  const existing = await lockAccount(client, official.id, "leetcode");
+  if (existing?.state === "linked" && existing.handle.toLowerCase() === normalized.handle.toLowerCase()) return;
+  await linkAccount(client, { actorId, official, platform: "leetcode", normalized });
+  await touchProfile(client, official.id);
+}
 
 async function upsertAccount(client, studentId, platform, fields) {
   const { rows } = await client.query(
@@ -194,6 +266,7 @@ const isExternalConflict = (error) =>
   error?.code === "23505" && (error.constraint === "platform_accounts_external" || /platform_accounts_external/.test(error.message || ""));
 
 // ---- Schemas -------------------------------------------------------------------
+const alwaysShared = () => direct(409, "ALWAYS_SHARED", "Placement officers can see every platform you link.");
 const revision = z.number().int().min(0).max(2147483647);
 const onboardingBody = z.discriminatedUnion("action", [
   // revision is optional here so clients that do not send it keep working;
@@ -207,8 +280,6 @@ const onboardingBody = z.discriminatedUnion("action", [
     })
     .strict(),
   z.object({ action: z.literal("complete"), consent: z.literal(true), revision }).strict(),
-  // Share one linked platform with officers, whichever setting was hiding it.
-  z.object({ action: z.literal("share"), platform: z.enum(["github", "leetcode"]), consent: z.literal(true) }).strict(),
 ]);
 const platformParams = z.object({ platform: z.enum(PLATFORMS) }).strict();
 const platformBody = z.discriminatedUnion("action", [
@@ -260,6 +331,7 @@ export function registerStudentSkillRoutes(api, { pool, env = {}, integrations }
   // -- Onboarding --------------------------------------------------------------
   api.post("/student/skills/onboarding", limit(30), route(async (req) => {
     const body = onboardingBody.parse(req.body);
+    if (placementOnly() && body.action === "visibility") throw alwaysShared();
     return runStudent(pool, req.actor.id, async (client, official) => {
       const sid = official.id;
       await client.query("INSERT INTO student.skill_profiles(student_id) VALUES($1) ON CONFLICT (student_id) DO NOTHING", [sid]);
@@ -277,23 +349,6 @@ export function registerStudentSkillRoutes(api, { pool, env = {}, integrations }
             "UPDATE student.skill_profiles SET visibility=$2::jsonb,visibility_saved_at=now(),revision=revision+1,updated_at=now() WHERE student_id=$1",
             [sid, JSON.stringify(body.visibility)],
           );
-          await requestRanking(client, sid);
-        } else if (body.action === "share") {
-          const shared = await client.query(
-            "UPDATE student.platform_accounts SET visible=true,revision=revision+1,updated_at=now() WHERE student_id=$1 AND platform=$2 AND state='linked' RETURNING id",
-            [sid, body.platform],
-          );
-          if (!shared.rows.length)
-            throw direct(409, "PLATFORM_NOT_LINKED", `Connect ${body.platform === "github" ? "GitHub" : "LeetCode"} before sharing it.`);
-          // Only the switches that hide this platform change; the others stay as saved.
-          const needed = body.platform === "github" ? { platforms: true, projects: true } : { platforms: true };
-          await client.query(
-            `UPDATE student.skill_profiles SET visibility=visibility||$2::jsonb,consent_version=$3,
-               consented_at=CASE WHEN consented_at IS NULL OR consent_version IS DISTINCT FROM $3 THEN now() ELSE consented_at END,
-               revision=revision+1,updated_at=now() WHERE student_id=$1`,
-            [sid, JSON.stringify(needed), CONSENT_VERSION],
-          );
-          await audit(client, req.actor.id, "skills.platform.share", shared.rows[0].id);
           await requestRanking(client, sid);
         } else {
           const accounts = (await client.query("SELECT platform,state FROM student.platform_accounts WHERE student_id=$1", [sid])).rows;
@@ -383,6 +438,7 @@ export function registerStudentSkillRoutes(api, { pool, env = {}, integrations }
         );
         await enqueue(client, account, "connect");
         await touchProfile(client, sid);
+        await saveCareerLink(client, req.actor.id, "github", account.profile_url);
         await audit(client, req.actor.id, kind === "github_pat" ? "skills.platform.token" : "skills.platform.connect", account.id);
         const response = await accountResponse(client, account);
         return { response, previous, accountId: account.id };
@@ -451,6 +507,7 @@ export function registerStudentSkillRoutes(api, { pool, env = {}, integrations }
   api.post("/student/skills/platforms/:platform", limit(30), route(async (req) => {
     const { platform } = platformParams.parse(req.params);
     const body = platformBody.parse(req.body);
+    if (placementOnly() && body.action === "visibility") throw alwaysShared();
     if (body.action === "link" && platform === "github")
       throw direct(400, "GITHUB_AUTH_REQUIRED", "Connect GitHub with the GitHub button or a fine-grained token.");
     if (REQUIRED_PLATFORMS.includes(platform) && ["declare_none", "disconnect"].includes(body.action))
@@ -479,28 +536,8 @@ export function registerStudentSkillRoutes(api, { pool, env = {}, integrations }
           )
         ).rows[0];
       } else if (body.action === "link") {
-        const syncs = SYNCABLE_PLATFORMS.includes(platform);
-        if (existing && existing.handle !== normalized.handle) await clearSyncedData(client, existing);
-        account = await upsertAccount(client, sid, platform, {
-          state: "linked",
-          handle: normalized.handle,
-          profileUrl: normalized.profileUrl,
-          authMethod: syncs ? "public_api" : "link_only",
-          ownership: "student_submitted",
-          submitted,
-          visible: body.visible,
-          syncStatus: syncs ? "pending" : "not_applicable",
-        });
-        if (platform === "leetcode") {
-          const match = nameMatch(official.full_name, { username: normalized.handle });
-          account = (
-            await client.query("UPDATE student.platform_accounts SET name_match=$2,name_match_source=$3 WHERE id=$1 RETURNING *", [
-              account.id, match.status, match.source,
-            ])
-          ).rows[0];
-        }
-        if (syncs) await enqueue(client, account, "connect");
-        await audit(client, req.actor.id, "skills.platform.connect", account.id);
+        account = await linkAccount(client, { actorId: req.actor.id, official, platform, normalized, submitted, visible: body.visible });
+        if (platform === "leetcode") await saveCareerLink(client, req.actor.id, platform, account.profile_url);
       } else {
         if (existing) {
           if (platform === "github") previous = await dropCredentials(client, existing);

@@ -3,6 +3,7 @@ import { withActor } from "../../integrations/supabase/db.js";
 import { httpError, databaseError } from "../../platform/http/errors.js";
 import { LOCKED_PROFILE_KEYS, keepLockedDetails, profileSchema } from "./profile.js";
 import { usnFacts } from "../../lib/usn.js";
+import { careerLeetCode, linkCareerLeetCode } from "../intelligence/student-routes.js";
 const academicSchema = z
   .object({
     enrollmentNo: z.string().trim().max(80).default(""),
@@ -61,6 +62,7 @@ export function registerRegistrationRoutes(api, { pool }) {
       })
       .strict()
       .parse(req.body);
+    const leetcode = careerLeetCode(input.details.leetcode);
     return withActor(pool, req.actor.id, async (client) => {
       const identity = await context(client);
       if (["officer", "restricted", "verify_email"].includes(identity.state))
@@ -142,12 +144,14 @@ export function registerRegistrationRoutes(api, { pool }) {
           throw databaseError(error);
         }
         status = linked ? "completed" : "pending";
-        if (linked)
+        if (linked) {
           await client.query(
             `INSERT INTO student.profiles(user_id,details,onboarded) VALUES($1,$2,true)
           ON CONFLICT(user_id) DO UPDATE SET details=${keepLockedDetails("$3")},onboarded=true,revision=student.profiles.revision+1,updated_at=now()`,
             [req.actor.id, JSON.stringify(details), LOCKED_PROFILE_KEYS],
           );
+          await linkCareerLeetCode(client, req.actor.id, identity.official, leetcode);
+        }
       }
       // Completion is final: a later draft save keeps the registration
       // completed (its fields still save) instead of moving it back to draft

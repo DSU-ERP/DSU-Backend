@@ -94,6 +94,8 @@ export function onboardingStatus(profile, accounts) {
     completedAt: profile?.onboarding_completed_at ?? null,
     identityConfirmedAt: profile?.identity_confirmed_at ?? null,
     consentedAt: profile?.consented_at ?? null,
+    // Whether officers see what the student linked; the same test as placement.skill_profile.
+    consented: (profile?.consent_version ?? 0) >= 1,
     sections,
     missing,
   };

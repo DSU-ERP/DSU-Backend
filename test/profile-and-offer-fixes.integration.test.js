@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { buildApp } from "../src/app.js";
 import { DATASETS } from "../src/modules/documents/datasets.js";
 import { testDatabase } from "./helpers/database.js";
 
 // Synthetic data only. Covers: offer totals over every page, stipend-only
 // internships left out of package figures, no 0 LPA full-time offers, saved
-// featured projects that GitHub pins, and sharing a platform with officers.
+// featured projects that GitHub pins, one LeetCode link everywhere, and officers seeing every linked platform.
 async function setup(t) {
   const { db, pool } = await testDatabase();
   const officer = randomUUID();
@@ -116,20 +117,59 @@ test("saved featured projects are returned even when GitHub pins them", { timeou
   assert.equal(github.repositoryCount, 32);
 });
 
-test("a student shares a hidden platform in one step, from any setting that blocked it", { timeout: 120000 }, async (t) => {
+test("a LeetCode link entered in one place shows in the other", { timeout: 120000 }, async (t) => {
   const x = await setup(t);
-  const share = (platform, expected) => x.call("s0", "POST", "/student/skills/onboarding", { action: "share", platform, consent: true }, expected);
-  assert.match((await share("github", 409)).message, /Connect GitHub/);
-  for (const platform of ["github", "leetcode"])
-    await x.db.query("INSERT INTO student.platform_accounts(student_id,platform,state,handle,profile_url,auth_method,ownership,visible,sync_status) VALUES($1,$2,'linked','syn','https://example.com/syn','public_api','student_submitted',false,'completed')", [x.students[0], platform]);
-  await x.db.query(`INSERT INTO student.skill_profiles(student_id,visibility) VALUES($1,'{"platforms":false,"projects":false,"activity":false,"summary":false}') ON CONFLICT (student_id) DO UPDATE SET visibility=EXCLUDED.visibility`, [x.students[0]]);
+  const profile = () => x.call("s0", "GET", "/student/profile");
+  const card = async () => (await x.call("s0", "GET", "/student/skills/profile")).accounts.find((a) => a.platform === "leetcode");
+  const save = async (details, expected, revision) => x.call("s0", "POST", "/student/profile",
+    { details: { fullName: "Synthetic 0", ...details }, revision: revision ?? (await profile()).revision, complete: true }, expected);
 
-  const result = await share("github");
-  assert.ok(result.consentedAt);
-  assert.deepEqual(result.visibility, { platforms: true, projects: true, activity: false, summary: false }, "settings that do not block GitHub are left alone");
-  const accounts = Object.fromEntries((await x.db.query("SELECT platform,visible FROM student.platform_accounts")).rows.map((r) => [r.platform, r.visible]));
-  assert.deepEqual(accounts, { github: true, leetcode: false }, "only the chosen platform is shared");
-  assert.equal(result.complete, false, "sharing does not finish onboarding");
-  // Consent has to be given explicitly.
-  await x.call("s0", "POST", "/student/skills/onboarding", { action: "share", platform: "github" }, 400);
+  // Career links first: the skills profile has it, queued to sync.
+  await save({ leetcode: "https://leetcode.com/syn_one", portfolio: "https://example.com/" });
+  assert.deepEqual([(await card()).handle, (await card()).syncStatus], ["syn_one", "pending"]);
+  assert.deepEqual((await profile()).linked, ["leetcode"]);
+  // Saving something else does not relink or restart the sync.
+  await x.db.query("UPDATE student.platform_accounts SET sync_status='completed'");
+  await save({ leetcode: "https://leetcode.com/u/syn_one/", portfolio: "https://example.com/two" });
+  assert.equal((await card()).syncStatus, "completed");
+
+  // Skills profile next: the career links follow, and a page left open cannot put the old link back.
+  const stale = (await profile()).revision;
+  await x.call("s0", "POST", "/student/skills/platforms/leetcode", { action: "link", value: "syn_two" });
+  const after = await profile();
+  assert.deepEqual([after.details.leetcode, after.details.portfolio], ["https://leetcode.com/u/syn_two/", "https://example.com/two"]);
+  await save({ leetcode: "https://leetcode.com/u/syn_one/" }, 409, stale);
+  assert.equal((await card()).handle, "syn_two");
+
+  // A link that is not a LeetCode profile is refused and nothing is saved.
+  assert.match((await save({ leetcode: "https://leetcode.com/problems/two-sum" }, 400)).message, /LeetCode profile link/);
+  assert.equal((await profile()).details.leetcode, "https://leetcode.com/u/syn_two/");
+  // A student with no career links yet is still answered.
+  assert.deepEqual((await x.call("s1", "GET", "/student/profile")).linked, []);
+});
+
+test("in the placement portal officers see every linked platform, with no way to hide it", { timeout: 120000 }, async (t) => {
+  const previous = process.env.STUDENT_PORTAL_SCOPE;
+  process.env.STUDENT_PORTAL_SCOPE = "placement";
+  t.after(() => { process.env.STUDENT_PORTAL_SCOPE = previous; });
+  const x = await setup(t);
+  const officer = async (i) => (await x.call("officer", "GET", `/placement/students/${x.students[i]}/profile`)).skills;
+  await x.call("s0", "POST", "/student/skills/platforms/leetcode", { action: "link", value: "syn_one" });
+  assert.equal((await officer(0)).accounts.find((a) => a.platform === "leetcode").handle, "syn_one");
+  for (const [url, body] of [["/student/skills/platforms/leetcode", { action: "visibility", visible: false }],
+    ["/student/skills/onboarding", { action: "visibility", visibility: { platforms: false, projects: false, activity: false, summary: false }, revision: 1 }]])
+    assert.equal((await x.call("s0", "POST", url, body, 409)).code, "ALWAYS_SHARED");
+
+  // Accounts hidden before this change are shown by the migration.
+  await x.db.query("INSERT INTO student.platform_accounts(student_id,platform,state,handle,profile_url,auth_method,ownership,visible,sync_status) VALUES($1,'github','linked','syn','https://github.com/syn','github_pat','platform_verified',false,'completed')", [x.students[1]]);
+  await x.db.query(`INSERT INTO student.skill_profiles(student_id,visibility) VALUES($1,'{"platforms":false,"projects":false,"activity":false,"summary":false}')`, [x.students[1]]);
+  await x.db.query("INSERT INTO student.skill_profiles(student_id) VALUES($1)", [x.students[2]]);
+  assert.equal((await officer(1)).accounts.length, 0);
+  await x.db.exec(readFileSync(new URL("../supabase/migrations/202612240003_officers_see_linked_platforms.sql", import.meta.url), "utf8"));
+  const shown = await officer(1);
+  assert.equal(shown.accounts[0].handle, "syn");
+  assert.deepEqual(shown.visibility, { platforms: true, projects: true, activity: true, summary: true });
+  const own = await x.call("s1", "GET", "/student/skills/profile");
+  assert.deepEqual([own.onboarding.consented, own.onboarding.consentedAt], [true, null], "no agreement date is made up");
+  assert.equal((await x.db.query("SELECT consent_version FROM student.skill_profiles WHERE student_id=$1", [x.students[2]])).rows[0].consent_version, null, "nothing linked, nothing changed");
 });

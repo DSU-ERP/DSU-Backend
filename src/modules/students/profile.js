@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { runStudent, activity } from "./context.js";
+import { careerLeetCode, linkCareerLeetCode } from "../intelligence/student-routes.js";
 import { httpError } from "../../platform/http/errors.js";
 
 const text = z.string().trim().max(300).default("");
@@ -88,13 +89,19 @@ export function registerProfileRoutes(api, { pool }) {
   api.get("/student/profile", async (req) =>
     runStudent(pool, req.actor.id, async (client, official) => {
       const { rows } = await client.query(
-        "SELECT details,onboarded,revision FROM student.profiles WHERE user_id=$1",
-        [req.actor.id],
+        `SELECT p.details,p.onboarded,p.revision,
+           (SELECT jsonb_object_agg(a.platform,a.profile_url) FROM student.platform_accounts a
+             WHERE a.student_id=$2 AND a.platform IN ('github','leetcode') AND a.state='linked') AS linked
+         FROM (SELECT $1::uuid AS id) me LEFT JOIN student.profiles p ON p.user_id=me.id`,
+        [req.actor.id, official.id],
       );
+      const linked = rows[0].linked || {};
       return {
         data: {
           official,
-          details: rows[0]?.details || {},
+          // One GitHub and one LeetCode link everywhere: the account linked in the skills profile.
+          details: { ...rows[0].details, ...linked },
+          linked: Object.keys(linked),
           onboarded: rows[0]?.onboarded || false,
           revision: rows[0]?.revision || 0,
         },
@@ -110,7 +117,8 @@ export function registerProfileRoutes(api, { pool }) {
       })
       .strict()
       .parse(req.body);
-    return runStudent(pool, req.actor.id, async (client) => {
+    const leetcode = careerLeetCode(input.details.leetcode);
+    return runStudent(pool, req.actor.id, async (client, official) => {
       const { rows } = await client.query(
         `INSERT INTO student.profiles(user_id,details,onboarded)
         SELECT $1,$2,$3 WHERE $4=0 OR EXISTS(SELECT 1 FROM student.profiles WHERE user_id=$1)
@@ -130,6 +138,7 @@ export function registerProfileRoutes(api, { pool }) {
           "PROFILE_CHANGED",
           "Your profile changed in another window. Reload before saving.",
         );
+      await linkCareerLeetCode(client, req.actor.id, official, leetcode);
       await activity(
         client,
         req.actor.id,

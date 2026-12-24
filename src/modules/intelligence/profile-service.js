@@ -241,6 +241,9 @@ export async function getMyStudentProfile(client, ctx) {
     [id],
   );
 
+  // The GitHub and LeetCode links on the student's own profile, offered when a card has none yet.
+  const [career] = await query(client, "SELECT details->>'github' AS github,details->>'leetcode' AS leetcode FROM student.profiles WHERE user_id=erp.actor_id()");
+
   const onboarding = onboardingStatus(profileRow || null, accountRows.map((row) => row.account));
   const visibility = normalizeVisibility(profileRow?.visibility);
   return {
@@ -250,6 +253,7 @@ export async function getMyStudentProfile(client, ctx) {
     visibility,
     accounts,
     github: { repositories, repositoryCount, featured, selected, pinned, activity },
+    careerLinks: { github: career?.github || null, leetcode: career?.leetcode || null },
     summary: shapeSummary(summaryRow?.s),
     readiness: readinessNotes({ academic, onboarding, visibility, accounts, repositories, featured, viewer: "student" }),
     revision: profileRow?.revision ?? 0,
