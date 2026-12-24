@@ -9,6 +9,7 @@
 import { databaseError } from "../../platform/http/errors.js";
 import { DEFAULT_VISIBILITY, METRIC_LABELS, PLATFORMS, onboardingStatus } from "./constants.js";
 import { readinessNotes } from "./readiness-notes.js";
+import { placementOnly } from "./scope.js";
 
 export const PROVENANCE_LEGEND = Object.freeze({
   institution_verified: "Official record held by the university (ERP).",
@@ -192,7 +193,7 @@ export async function getMyStudentProfile(client, ctx) {
           'recommendationScore',r.recommendation_score,'recommendationReasons',r.recommendation_reasons,
           'additions52w',r.additions_52w) AS repo
        FROM student.github_repositories r WHERE r.account_id=$1
-       ORDER BY r.recommendation_score DESC NULLS LAST,r.stars DESC,r.repo_id LIMIT 30`,
+       ORDER BY r.recommendation_score DESC NULLS LAST,r.stars DESC,r.repo_id`,
       [githubRow.id],
     )).map((row) => row.repo);
     [{ n: repositoryCount }] = await query(client, "SELECT count(*)::int AS n FROM student.github_repositories WHERE account_id=$1", [githubRow.id]);
@@ -231,7 +232,8 @@ export async function getMyStudentProfile(client, ctx) {
     )).map((row) => row.item);
   }
 
-  const [summaryRow] = await query(
+  // The summary box is off in placement mode, so its old text is not sent either.
+  const [summaryRow] = placementOnly() ? [] : await query(
     client,
     `SELECT jsonb_build_object('id',x.id,'createdAt',x.created_at,'model',x.model,'content',x.content,'evidence',x.evidence,
        'reviewedAt',x.reviewed_at,'hidden',x.hidden) AS s
@@ -280,8 +282,8 @@ export async function getAuthorizedStudentProfile(client, studentId, purpose = "
     core: shapedCore,
     ranking,
     skills,
-    summary: shapeSummary(rawSummary),
-    summaryWithheld: summaryWithheld === true,
+    summary: placementOnly() ? null : shapeSummary(rawSummary),
+    summaryWithheld: !placementOnly() && summaryWithheld === true,
     readiness: readinessNotes({
       academic: { cgpa: core.cgpa, eligible: core.eligible },
       onboarding: skills.onboarding,

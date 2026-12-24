@@ -112,7 +112,7 @@ test("saved featured projects are returned even when GitHub pins them", { timeou
   const { github } = await x.call("s0", "GET", "/student/skills/profile");
   assert.deepEqual(github.featured.map((f) => [f.repo.repoId, f.source]), [["1", "github_pinned"], ["2", "github_pinned"], ["5", "student_selected"]]);
   assert.deepEqual(github.selected, ["1", "5", "6"], "a pin must not hide or drop a saved choice");
-  assert.equal(github.repositories.length, 30);
+  assert.equal(github.repositories.length, 32);
   assert.equal(github.repositoryCount, 32);
 });
 

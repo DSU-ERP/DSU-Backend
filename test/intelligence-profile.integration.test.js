@@ -372,6 +372,29 @@ test("student intelligence profile service and routes", { timeout: 240000 }, asy
     assert.ok(mine.summary);
   });
 
+  await t.test("placement mode never sends the stored summary, to the student or an officer", async () => {
+    await db.query("UPDATE student.skill_profiles SET visibility='{}' WHERE student_id=$1", [ids.T01]);
+    assert.ok((await ok(get(`/placement/students/${ids.T01}/profile`, "officer"))).data.summary, "sent in full mode");
+    process.env.STUDENT_PORTAL_SCOPE = "placement";
+    try {
+      assert.equal((await ok(get("/student/skills/profile", "student"))).data.summary, null);
+      const officer = (await ok(get(`/placement/students/${ids.T01}/profile`, "officer"))).data;
+      assert.deepEqual([officer.summary, officer.summaryWithheld], [null, false]);
+    } finally {
+      process.env.STUDENT_PORTAL_SCOPE = "full";
+    }
+  });
+
+  await t.test("the student can choose from every synced repository", async () => {
+    const [gh] = (await db.query("SELECT id FROM student.platform_accounts WHERE student_id=$1 AND platform='github'", [ids.T01])).rows;
+    await db.query(`INSERT INTO student.github_repositories(account_id,repo_id,student_id,full_name,name,url)
+      SELECT $1,1000+n,$2,'some-org/r'||n,'r'||n,'https://github.com/some-org/r'||n FROM generate_series(1,54) n`, [gh.id, ids.T01]);
+    const { github } = (await ok(get("/student/skills/profile", "student"))).data;
+    assert.deepEqual([github.repositories.length, github.repositoryCount], [57, 57]);
+    assert.deepEqual(github.repositories.slice(0, 3).map((r) => r.name), ["bravo", "charlie", "alpha"], "best first");
+    await db.query("DELETE FROM student.github_repositories WHERE account_id=$1 AND repo_id>1000", [gh.id]);
+  });
+
   await t.test("export returns all rows and surfaces the 429 export limit", async () => {
     for (let i = 0; i < 5; i++) {
       const exported = (await ok(get("/placement/categories/advanced/students?batch=2027&export=true&limit=1", "officer"))).data;

@@ -37,7 +37,9 @@ export function studentResourceOff(url) {
   const match = /^\/(?:api\/)?v1\/student\/([^/?]+)(?:\/([^/?]+)\/([^/?]+))?/.exec(url);
   if (!match) return false;
   if (!PLACEMENT_RESOURCES.has(match[1])) return true;
-  // The AI skill summary was removed from the student and officer pages.
+  // The AI skill summary was removed from the student and officer pages, and its
+  // stored text is no longer sent. Before bringing it back: regenerate it when the
+  // student's record changes, and show whole sentences.
   if (/^\/(?:api\/)?v1\/student\/skills\/summary(?:[/?]|$)/.test(url)) return true;
   // Only GitHub and LeetCode can be linked or changed.
   if (match[1] === "skills" && match[2] === "platforms") return !PLACEMENT_PLATFORMS.includes(match[3]);
